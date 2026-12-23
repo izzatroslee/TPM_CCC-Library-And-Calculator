@@ -1,0 +1,3076 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>CCC Pin Library & Actual-Case Calculator</title>
+  <!-- Tailwind CSS -->
+  <script src="https://cdn.tailwindcss.com"></script>
+  <!-- Chart.js for interactive plots -->
+  <script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.1/dist/chart.umd.min.js"></script>
+  <!-- SheetJS for Excel/CSV import -->
+  <script src="https://cdn.jsdelivr.net/npm/xlsx@0.18.5/dist/xlsx.full.min.js"></script>
+  <!-- Supabase JS Client -->
+  <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&display=swap" rel="stylesheet">
+  <script>
+    tailwind.config = {
+      theme: {
+        extend: {
+          fontFamily: { sans: ['Inter', 'sans-serif'] },
+          colors: {
+            brand: { 50: '#eff6ff', 100: '#dbeafe', 500: '#3b82f6', 600: '#2563eb', 700: '#1d4ed8', 900: '#1e3a8a' }
+          }
+        }
+      }
+    }
+  </script>
+  <style>
+    /* Subtle scrollbar for tables */
+    ::-webkit-scrollbar { width: 6px; height: 6px; }
+    ::-webkit-scrollbar-track { background: #f1f5f9; }
+    ::-webkit-scrollbar-thumb { background: #cbd5e1; border-radius: 9999px; }
+    ::-webkit-scrollbar-thumb:hover { background: #94a3b8; }
+    .calc-badge {
+      border: 1px dashed #d97706;
+      background-color: #fffbeb;
+      color: #b45309;
+    }
+    .meas-badge {
+      border: 1px solid #059669;
+      background-color: #ecfdf5;
+      color: #047857;
+    }
+    .imp-badge {
+      border: 1px solid #2563eb;
+      background-color: #eff6ff;
+      color: #1d4ed8;
+    }
+  </style>
+</head>
+<body class="bg-slate-50 text-slate-900 font-sans min-h-screen flex flex-col">
+
+  <!-- Toast / Message Container (replaces alert/confirm) -->
+  <div id="toast-container" class="fixed bottom-4 right-4 z-50 flex flex-col gap-2 max-w-sm"></div>
+
+  <!-- Supabase Settings Modal -->
+  <div id="modal-supabase" class="fixed inset-0 bg-slate-900/50 backdrop-blur-sm z-40 hidden items-center justify-center p-4">
+    <div class="bg-white rounded-2xl shadow-xl border border-slate-200 max-w-lg w-full p-6">
+      <div class="flex items-center justify-between mb-4">
+        <h3 class="text-lg font-bold text-slate-900">Live Database Connection</h3>
+        <button onclick="closeModal('modal-supabase')" class="text-slate-400 hover:text-slate-600 p-1 rounded-lg">✕</button>
+      </div>
+      <p class="text-sm text-slate-600 mb-4">
+        Connect <strong>Supabase</strong> to sync pin specs and CCC records across your team. Leave blank to run in <strong>Local Demo Mode</strong>.
+      </p>
+      <div class="space-y-3 mb-4">
+        <div>
+          <label class="block text-xs font-semibold text-slate-700 mb-1">Supabase Project URL</label>
+          <input id="sb-url" type="url" placeholder="https://xyzcompany.supabase.co" class="w-full px-3 py-2 text-sm rounded-lg border border-slate-300 focus:ring-2 focus:ring-brand-500 focus:border-brand-500 outline-none">
+        </div>
+        <div>
+          <label class="block text-xs font-semibold text-slate-700 mb-1">Supabase Anon Public Key</label>
+          <input id="sb-key" type="password" placeholder="eyJhbGciOiJIUzI1NiIsInR5cCI6..." class="w-full px-3 py-2 text-sm rounded-lg border border-slate-300 focus:ring-2 focus:ring-brand-500 focus:border-brand-500 outline-none">
+        </div>
+      </div>
+      <details class="mb-4 rounded-lg border border-slate-200 bg-slate-50 p-3">
+        <summary class="text-xs font-semibold text-slate-700 cursor-pointer">View SQL Schema (run in Supabase SQL Editor)</summary>
+        <div class="mt-2 relative">
+          <pre id="sql-schema" class="text-[11px] leading-relaxed overflow-x-auto bg-slate-900 text-slate-100 p-3 rounded-lg">create table if not exists ccc_pins (
+  part_number text not null,
+  rev text not null default '0',
+  pin_name text default '',
+  name text not null,
+  material text default 'BeCu',
+  thickness_mm numeric default 0.2,
+  x_mm numeric default 0,
+  y_mm numeric default 0,
+  kelvin_mode text default 'force_sense',
+  ref_period_ms numeric default 100,
+  ambient_c numeric default 25.0,
+  delta_t_target_c numeric default 20.0,
+  peak_cap_a numeric default 45.0,
+  notes text default '',
+  updated_at timestamptz default now(),
+  primary key (part_number, rev)
+);
+
+create table if not exists ccc_points (
+  id uuid default gen_random_uuid() primary key,
+  pin_part_number text not null,
+  pin_rev text not null default '0',
+  duty_pct numeric not null,
+  on_ms numeric,
+  off_ms numeric,
+  current_a numeric not null,
+  measured_temp_c numeric,
+  source_type text default 'MEASURED',
+  updated_at timestamptz default now(),
+  foreign key (pin_part_number, pin_rev)
+    references ccc_pins(part_number, rev)
+    on delete cascade,
+  unique (pin_part_number, pin_rev, duty_pct)
+);</pre>
+          <button onclick="copySchemaSql()" class="absolute top-2 right-2 text-[10px] font-semibold bg-slate-700 hover:bg-slate-600 text-white px-2 py-1 rounded">Copy SQL</button>
+        </div>
+      </details>
+      <div class="flex items-center justify-between gap-2">
+        <button onclick="disconnectSupabase()" class="px-3 py-2 text-xs font-medium text-rose-600 hover:bg-rose-50 rounded-lg">Disconnect</button>
+        <div class="flex gap-2">
+          <button onclick="closeModal('modal-supabase')" class="px-4 py-2 text-sm font-medium text-slate-600 hover:bg-slate-100 rounded-lg">Cancel</button>
+          <button onclick="connectSupabase()" class="px-4 py-2 text-sm font-semibold text-white bg-brand-600 hover:bg-brand-700 rounded-lg">Connect &amp; Sync</button>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- Add / Edit Pin Modal -->
+  <div id="modal-pin" class="fixed inset-0 bg-slate-900/50 backdrop-blur-sm z-40 hidden items-center justify-center p-4">
+    <div class="bg-white rounded-2xl shadow-xl border border-slate-200 max-w-lg w-full p-6 max-h-[90vh] overflow-y-auto">
+      <div class="flex items-center justify-between mb-4 pb-3 border-b border-slate-100">
+        <h3 id="modal-pin-title" class="text-base font-bold text-slate-900">Add New Contact Pin</h3>
+        <button onclick="closeModal('modal-pin')" class="text-slate-400 hover:text-slate-600 p-1 rounded-lg">✕</button>
+      </div>
+      <form id="form-pin" onsubmit="savePinForm(event)" class="space-y-3.5">
+        <input type="hidden" id="pin-edit-original-pn" value="">
+        <div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
+          <div>
+            <label class="block text-xs font-semibold text-slate-700 mb-1">Part Number *</label>
+            <input id="pin-pn" required placeholder="e.g. IP-24-D714-SA-E" class="w-full px-3 py-2 text-xs font-semibold placeholder:font-normal rounded-lg border border-slate-300 focus:ring-2 focus:ring-brand-500 outline-none">
+          </div>
+          <div>
+            <label class="block text-xs font-semibold text-slate-700 mb-1">Pin Name *</label>
+            <input id="pin-pin-name" required placeholder="e.g. Alpha G3 Outer Pin" class="w-full px-3 py-2 text-xs rounded-lg border border-slate-300 focus:ring-2 focus:ring-brand-500 outline-none">
+          </div>
+        </div>
+        <div>
+          <label class="block text-xs font-semibold text-slate-700 mb-1">Pin Family *</label>
+          <select id="pin-family-select" onchange="onPinFamilySelectChange()" required class="w-full px-3 py-2 text-xs font-semibold rounded-lg border border-slate-300 bg-white focus:ring-2 focus:ring-brand-500 outline-none"></select>
+          <input id="pin-family-new" type="text" placeholder="Enter new pin family name" class="hidden w-full mt-2 px-3 py-2 text-xs rounded-lg border border-brand-300 bg-brand-50/40 focus:ring-2 focus:ring-brand-500 outline-none">
+        </div>
+        <div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
+          <div>
+            <label class="block text-xs font-semibold text-slate-700 mb-1">Material</label>
+            <select id="pin-mat-select" onchange="onPinMaterialSelectChange()" class="w-full px-3 py-2 text-xs font-semibold rounded-lg border border-slate-300 bg-white focus:ring-2 focus:ring-brand-500 outline-none">
+              <option value="BeCu">BeCu</option>
+              <option value="BeNi">BeNi</option>
+              <option value="__ADD_NEW__">+ Add New...</option>
+            </select>
+            <input id="pin-mat" type="text" placeholder="Enter material" class="hidden w-full mt-2 px-3 py-2 text-xs rounded-lg border border-brand-300 bg-brand-50/40 focus:ring-2 focus:ring-brand-500 outline-none">
+          </div>
+          <div>
+            <label class="block text-xs font-semibold text-slate-700 mb-1">Revision</label>
+            <input id="pin-rev" value="0" class="w-full px-3 py-2 text-xs rounded-lg border border-slate-300 focus:ring-2 focus:ring-brand-500 outline-none">
+          </div>
+        </div>
+        <div class="grid grid-cols-1 sm:grid-cols-3 gap-3">
+          <div>
+            <label class="block text-xs font-semibold text-slate-700 mb-1">Total Test Time (ms)</label>
+            <input id="pin-period" type="number" step="1" value="100" class="w-full px-3 py-2 text-xs rounded-lg border border-slate-300 focus:ring-2 focus:ring-brand-500 outline-none">
+          </div>
+          <div>
+            <label class="block text-xs font-semibold text-slate-700 mb-1">Ambient Temp. (°C)</label>
+            <input id="pin-amb" type="number" step="0.1" value="25.0" class="w-full px-3 py-2 text-xs rounded-lg border border-slate-300 focus:ring-2 focus:ring-brand-500 outline-none">
+          </div>
+          <div>
+            <label class="block text-xs font-semibold text-slate-700 mb-1">ΔT Limit (°C)</label>
+            <input id="pin-dt" type="number" step="0.5" value="20" class="w-full px-3 py-2 text-xs rounded-lg border border-slate-300 focus:ring-2 focus:ring-brand-500 outline-none">
+          </div>
+        </div>
+        <div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
+          <div id="wrap-pin-i100">
+            <label class="block text-xs font-semibold text-slate-700 mb-1">100% DC Current (A) *</label>
+            <input id="pin-i100" type="number" step="0.01" required placeholder="e.g. 5.50" class="w-full px-3 py-2 text-xs rounded-lg border border-slate-300 focus:ring-2 focus:ring-brand-500 outline-none">
+          </div>
+          <div>
+            <label class="block text-xs font-semibold text-slate-700 mb-1">1% DC Current (A)</label>
+            <input id="pin-cap" type="number" step="0.01" placeholder="Optional (auto-seed curve)" class="w-full px-3 py-2 text-xs rounded-lg border border-slate-300 focus:ring-2 focus:ring-brand-500 outline-none">
+          </div>
+        </div>
+        <div>
+          <label class="block text-xs font-semibold text-slate-700 mb-1">Notes</label>
+          <textarea id="pin-notes" rows="2" placeholder="Force/Sense notes, plating, etc." class="w-full px-3 py-2 text-xs rounded-lg border border-slate-300 focus:ring-2 focus:ring-brand-500 outline-none"></textarea>
+        </div>
+        <div class="flex justify-end gap-2 pt-3 border-t border-slate-100">
+          <button type="button" onclick="closeModal('modal-pin')" class="px-3 py-2 text-xs font-semibold rounded-lg bg-white border border-slate-300 hover:bg-slate-100 text-slate-700 transition whitespace-nowrap">Cancel</button>
+          <button type="submit" class="px-4 py-2 text-xs font-semibold text-white bg-brand-600 hover:bg-brand-700 rounded-lg transition whitespace-nowrap">Save Pin</button>
+        </div>
+      </form>
+    </div>
+  </div>
+
+  <!-- Delete Pin Confirmation Modal (Password Required) -->
+  <div id="modal-delete-pin" class="fixed inset-0 bg-slate-900/50 backdrop-blur-sm z-40 hidden items-center justify-center p-4">
+    <div class="bg-white rounded-2xl shadow-xl border border-slate-200 max-w-sm w-full p-6">
+      <div class="flex items-center justify-between mb-3">
+        <h3 class="text-base font-bold text-rose-700">Delete Contact Pin</h3>
+        <button onclick="closeModal('modal-delete-pin')" class="text-slate-400 hover:text-slate-600 p-1 rounded-lg">✕</button>
+      </div>
+      <div class="p-3 rounded-xl bg-rose-50 border border-rose-200 text-xs text-rose-800 mb-4 leading-relaxed">
+        <strong>Warning:</strong> Deleting <strong id="del-pin-pn"></strong> and all its duty-cycle records <strong>cannot be undone</strong>.
+      </div>
+      <div class="mb-4">
+        <label class="block text-xs font-semibold text-slate-700 mb-1">Enter password to confirm</label>
+        <input id="del-pin-otp" type="password" placeholder="Enter password" class="w-full px-3 py-2 text-sm rounded-lg border border-slate-300 focus:ring-2 focus:ring-rose-500 outline-none">
+      </div>
+      <div class="flex justify-end gap-2">
+        <button type="button" onclick="closeModal('modal-delete-pin')" class="px-4 py-2 text-xs font-medium text-slate-600 hover:bg-slate-100 rounded-lg">Cancel</button>
+        <button type="button" onclick="confirmDeletePin()" class="px-4 py-2 text-xs font-semibold text-white bg-rose-600 hover:bg-rose-700 rounded-lg">Confirm Delete</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Overwrite Confirmation Modal (Import into existing pin) -->
+  <div id="modal-overwrite" class="fixed inset-0 bg-slate-900/50 backdrop-blur-sm z-40 hidden items-center justify-center p-4">
+    <div class="bg-white rounded-2xl shadow-xl border border-slate-200 max-w-2xl w-full p-6 max-h-[90vh] flex flex-col">
+      <div class="flex items-center justify-between mb-3 pb-3 border-b border-slate-100">
+        <div>
+          <h3 class="text-base font-bold text-slate-900">Confirm Overwrite — <span id="ow-target-pn" class="text-brand-700"></span></h3>
+          <p class="text-xs text-slate-500 mt-0.5">Select which imported rows to save. Uncheck rows you want to keep unchanged.</p>
+        </div>
+        <button onclick="closeModal('modal-overwrite')" class="text-slate-400 hover:text-slate-600 p-1 rounded-lg">✕</button>
+      </div>
+      <div class="flex flex-wrap items-center justify-between gap-2 mb-3 text-xs">
+        <div class="flex items-center gap-2">
+          <button type="button" onclick="toggleAllOverwrite(true)" class="px-2.5 py-1 rounded-lg bg-slate-100 hover:bg-slate-200 font-medium text-slate-700">Select All</button>
+          <button type="button" onclick="toggleAllOverwrite(false)" class="px-2.5 py-1 rounded-lg bg-slate-100 hover:bg-slate-200 font-medium text-slate-700">Clear All</button>
+          <button type="button" onclick="toggleConflictsOnly()" class="px-2.5 py-1 rounded-lg bg-amber-50 hover:bg-amber-100 border border-amber-200 font-medium text-amber-800">New Rows Only</button>
+        </div>
+        <span id="ow-count" class="font-semibold text-slate-600">0 / 0 selected</span>
+      </div>
+      <div class="overflow-y-auto max-h-80 border border-slate-200 rounded-xl mb-4">
+        <table class="w-full text-left border-collapse text-xs">
+          <thead class="bg-slate-50 text-slate-600 sticky top-0 border-b border-slate-200">
+            <tr>
+              <th class="py-2 px-3 w-10 text-center">Use</th>
+              <th class="py-2 px-3 font-semibold">Duty Cycle</th>
+              <th class="py-2 px-3 font-semibold">Old (I / Temp)</th>
+              <th class="py-2 px-3 font-semibold">New (I / Temp)</th>
+              <th class="py-2 px-3 font-semibold">Action</th>
+            </tr>
+          </thead>
+          <tbody id="ow-tbody" class="divide-y divide-slate-100"></tbody>
+        </table>
+      </div>
+      <div class="flex justify-end gap-2 pt-2 border-t border-slate-100">
+        <button type="button" onclick="closeModal('modal-overwrite')" class="px-4 py-2 text-xs font-medium text-slate-600 hover:bg-slate-100 rounded-lg">Cancel</button>
+        <button type="button" onclick="applyOverwriteImport()" class="px-4 py-2 text-xs font-semibold text-white bg-brand-600 hover:bg-brand-700 rounded-lg">Apply Selected Rows</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Top Navigation Header -->
+  <header class="bg-white border-b border-slate-200 sticky top-0 z-30">
+    <div class="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-3 flex flex-wrap items-center justify-between gap-3">
+      <div class="flex items-center gap-3">
+        <div class="w-9 h-9 rounded-xl bg-brand-600 text-white flex items-center justify-center font-bold text-sm shadow-sm">
+          CCC
+        </div>
+        <div>
+          <h1 class="text-base sm:text-lg font-bold text-slate-900 leading-tight">CCC Pin Library &amp; Calculator</h1>
+          <p class="text-[11px] text-slate-500">Test Contact Current Carrying Capacity (V49 by Izzat R.)</p>
+        </div>
+      </div>
+
+      <!-- Mode Switch Tabs -->
+      <nav class="flex items-center bg-slate-100 p-1 rounded-xl gap-1">
+        <button id="tab-library" onclick="switchTab('library')" class="px-3 py-1.5 text-xs sm:text-sm font-semibold rounded-lg bg-white text-slate-900 shadow-sm transition">Pin Library</button>
+        <button id="tab-calculator" onclick="switchTab('calculator')" class="px-3 py-1.5 text-xs sm:text-sm font-medium rounded-lg text-slate-600 hover:text-slate-900 transition">Actual-Case Calculator</button>
+        <button id="tab-import" onclick="switchTab('import')" class="px-3 py-1.5 text-xs sm:text-sm font-medium rounded-lg text-slate-600 hover:text-slate-900 transition">Import Data</button>
+      </nav>
+
+      <!-- Cloud Status -->
+      <div class="flex items-center gap-2">
+        <button onclick="openModal('modal-backup')" class="flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-slate-200 bg-white hover:bg-slate-100 text-xs font-medium text-slate-700 transition" title="Export or restore full JSON backup">
+          <span>Backup</span>
+        </button>
+        <button onclick="openModal('modal-supabase')" id="btn-sb-status" class="flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-slate-200 bg-slate-50 hover:bg-slate-100 text-xs font-medium text-slate-700 transition">
+          <span id="sb-dot" class="w-2 h-2 rounded-full bg-amber-500"></span>
+          <span id="sb-label">Local Demo</span>
+        </button>
+      </div>
+    </div>
+  </header>
+
+  <!-- Full JSON Backup & Restore Modal -->
+  <div id="modal-backup" class="fixed inset-0 bg-slate-900/50 backdrop-blur-sm z-40 hidden items-center justify-center p-4">
+    <div class="bg-white rounded-2xl shadow-xl border border-slate-200 max-w-md w-full p-6">
+      <div class="flex items-center justify-between mb-3">
+        <h3 class="text-base font-bold text-slate-900">Database Backup &amp; Restore</h3>
+        <button onclick="closeModal('modal-backup')" class="text-slate-400 hover:text-slate-600 p-1 rounded-lg">✕</button>
+      </div>
+      <p class="text-xs text-slate-600 mb-4 leading-relaxed">
+        Export all contact pins and duty-cycle records as a single <strong>.json</strong> snapshot (great for GitHub versioning or safety backups before Supabase sync).
+      </p>
+      <div class="space-y-3">
+        <button type="button" onclick="exportFullBackupJson()" class="w-full px-4 py-2.5 text-xs font-semibold text-white bg-brand-600 hover:bg-brand-700 rounded-xl transition">
+          Export Full Backup (.json)
+        </button>
+        <label class="block w-full text-center px-4 py-2.5 text-xs font-semibold text-slate-700 bg-slate-50 hover:bg-slate-100 border border-slate-300 rounded-xl cursor-pointer transition">
+          Restore from Backup (.json)
+          <input id="backup-file-input" type="file" accept=".json" onchange="importFullBackupJson(event)" class="hidden">
+        </label>
+      </div>
+      <div class="flex justify-end mt-4 pt-3 border-t border-slate-100">
+        <button type="button" onclick="closeModal('modal-backup')" class="px-4 py-2 text-xs font-medium text-slate-600 hover:bg-slate-100 rounded-lg">Close</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Main Workspace -->
+  <main class="flex-1 max-w-7xl w-full mx-auto px-4 sm:px-6 lg:px-8 py-6">
+
+    <!-- ==================== TAB 1: PIN LIBRARY ==================== -->
+    <section id="view-library" class="space-y-5">
+      <!-- Collapsible Library Dashboard -->
+      <div class="bg-white rounded-2xl border border-slate-200 shadow-sm overflow-hidden">
+        <button type="button" onclick="toggleLibraryDashboard()" class="w-full px-5 py-3.5 flex items-center justify-between gap-3 hover:bg-slate-50 transition text-left">
+          <div class="flex flex-wrap items-center gap-3">
+            <h2 class="text-sm font-bold text-slate-900">Library Overview Dashboard</h2>
+            <span id="dash-summary-pill" class="px-2.5 py-0.5 rounded-full text-[11px] font-semibold bg-brand-50 text-brand-700 border border-brand-200">0 pins</span>
+          </div>
+          <span id="dash-chevron" class="text-xs font-semibold text-slate-500">Show ▼</span>
+        </button>
+        <div id="library-dashboard-body" class="hidden px-5 pb-5 pt-4 border-t border-slate-100 space-y-4">
+          <!-- Top Full-Width KPI Row -->
+          <div class="grid grid-cols-1 sm:grid-cols-3 gap-3">
+            <div class="px-4 py-3 rounded-xl bg-slate-50 border border-slate-200 flex items-center justify-between">
+              <span class="text-[11px] font-semibold text-slate-500 uppercase tracking-wide">Total Pins</span>
+              <span id="dash-total-pins" class="text-xl font-bold text-slate-900 tabular-nums">0</span>
+            </div>
+            <div class="px-4 py-3 rounded-xl bg-slate-50 border border-slate-200 flex items-center justify-between">
+              <span class="text-[11px] font-semibold text-slate-500 uppercase tracking-wide">Pin Families</span>
+              <span id="dash-total-families" class="text-xl font-bold text-slate-900 tabular-nums">0</span>
+            </div>
+            <div class="px-4 py-3 rounded-xl bg-slate-50 border border-slate-200 flex items-center justify-between">
+              <span class="text-[11px] font-semibold text-slate-500 uppercase tracking-wide">Avg 100% DC</span>
+              <span id="dash-avg-i100" class="text-xl font-bold text-slate-900 tabular-nums">—</span>
+            </div>
+          </div>
+
+          <!-- Balanced 2-Column Equal-Height Charts Row -->
+          <div class="grid grid-cols-1 lg:grid-cols-12 gap-4 items-stretch">
+            <!-- Breakdown per Family Card -->
+            <div class="lg:col-span-5 flex flex-col p-4 rounded-xl bg-slate-50/60 border border-slate-200">
+              <div class="flex items-center justify-between mb-3">
+                <div class="text-[11px] font-bold text-slate-700 uppercase tracking-wider">Breakdown per Family</div>
+              </div>
+              <div class="flex-1 flex flex-col sm:flex-row items-center justify-center gap-5 min-h-[13rem]">
+                <div class="relative w-40 h-40 sm:w-44 sm:h-44 shrink-0">
+                  <canvas id="dash-family-chart"></canvas>
+                </div>
+                <div id="dash-family-breakdown" class="w-full sm:flex-1 max-h-44 overflow-y-auto space-y-2 pr-1 text-xs"></div>
+              </div>
+            </div>
+
+            <!-- CCC Distribution Bar Chart Card -->
+            <div class="lg:col-span-7 flex flex-col p-4 rounded-xl bg-slate-50/60 border border-slate-200">
+              <div class="flex items-center justify-between mb-3">
+                <div class="text-[11px] font-bold text-slate-700 uppercase tracking-wider">100% DC CCC Distribution vs Pin Count</div>
+              </div>
+              <div class="relative flex-1 min-h-[13rem] w-full">
+                <canvas id="dash-dist-chart"></canvas>
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <!-- Main Two-Column Library Grid -->
+      <div class="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
+        <!-- Left Sidebar: Contact Pins -->
+        <aside class="lg:col-span-4 xl:col-span-3 bg-white rounded-2xl border border-slate-200 shadow-sm p-4 space-y-3">
+          <div class="flex items-center justify-between gap-2">
+            <h2 class="text-sm font-bold text-slate-900">Contact Pins</h2>
+            <button type="button" onclick="openAddPinModal()" class="px-2.5 py-1.5 text-xs font-semibold text-white bg-brand-600 hover:bg-brand-700 rounded-lg transition whitespace-nowrap">+ New Pin</button>
+          </div>
+          <input id="pin-search" type="text" oninput="renderPinList()" placeholder="Search part no. or material..." class="w-full px-3 py-2 text-xs rounded-lg border border-slate-300 focus:ring-2 focus:ring-brand-500 outline-none">
+          <select id="pin-family-filter" onchange="renderPinList()" class="w-full px-2.5 py-2 text-xs font-medium rounded-lg border border-slate-300 bg-white focus:ring-2 focus:ring-brand-500 outline-none">
+            <option value="">All Pin Families</option>
+          </select>
+          <select id="pin-sort" onchange="renderPinList()" class="w-full px-2.5 py-2 text-xs font-medium rounded-lg border border-slate-300 bg-white focus:ring-2 focus:ring-brand-500 outline-none">
+            <option value="pn_asc">Sort: Part No. (A–Z)</option>
+            <option value="pn_desc">Sort: Part No. (Z–A)</option>
+            <option value="i100_desc">Sort: 100% DC (High → Low)</option>
+            <option value="i100_asc">Sort: 100% DC (Low → High)</option>
+            <option value="i1_desc">Sort: 1% DC Peak (High → Low)</option>
+            <option value="family_asc">Sort: Family (A–Z)</option>
+          </select>
+          <div id="pin-list" class="space-y-2 max-h-[60vh] overflow-y-auto pr-0.5"></div>
+        </aside>
+
+        <!-- Right Column: Detail, Chart & Data Table -->
+        <div class="lg:col-span-8 xl:col-span-9 flex flex-col gap-5">
+          <!-- Pin Detail Card -->
+          <div id="pin-detail-card" class="bg-white rounded-2xl border border-slate-200 shadow-sm p-5">
+            <div class="text-sm text-slate-500">Select a pin or add a new one.</div>
+          </div>
+
+          <!-- CCC Curve Plot -->
+          <div class="bg-white rounded-2xl border border-slate-200 shadow-sm p-5">
+            <div class="flex flex-wrap items-center justify-between gap-2 mb-3">
+              <h3 class="text-sm font-bold text-slate-900">CCC Curve &amp; Provenance Plot</h3>
+              <div class="flex items-center bg-slate-100 p-0.5 rounded-lg gap-0.5">
+                <button id="xmode-duty" type="button" onclick="setChartXMode('duty')" class="px-2.5 py-1 text-xs font-semibold rounded bg-white text-slate-900 shadow-sm">Duty Cycle (%)</button>
+                <button id="xmode-ms" type="button" onclick="setChartXMode('ms')" class="px-2.5 py-1 text-xs font-medium rounded text-slate-600 hover:text-slate-900">ON Time (ms)</button>
+              </div>
+            </div>
+            <div class="relative h-72 w-full">
+              <canvas id="ccc-chart"></canvas>
+            </div>
+          </div>
+
+          <!-- Duty-Cycle Data Table -->
+          <div class="bg-white rounded-2xl border border-slate-200 shadow-sm p-5 space-y-4">
+            <div class="flex flex-wrap items-center justify-between gap-2">
+              <h3 class="text-sm font-bold text-slate-900">Duty-Cycle Data Table</h3>
+              <div class="flex flex-wrap items-center gap-2">
+                <button type="button" onclick="autoFillGaps('sqrt')" class="px-3 py-1.5 text-xs font-semibold rounded-lg bg-amber-50 hover:bg-amber-100 text-amber-800 border border-amber-300 transition">Auto-Fill Gaps (1/√D)</button>
+                <button type="button" onclick="autoFillGaps('fit')" class="px-3 py-1.5 text-xs font-semibold rounded-lg bg-indigo-50 hover:bg-indigo-100 text-indigo-700 border border-indigo-200 transition">Fit Missing (Power Law)</button>
+                <button type="button" onclick="exportCurrentPinCsv()" class="px-3 py-1.5 text-xs font-semibold rounded-lg bg-white hover:bg-slate-100 text-slate-700 border border-slate-300 transition">Export CSV</button>
+              </div>
+            </div>
+
+            <!-- Auto-Fill Method Explanation Note -->
+            <div class="px-3.5 py-2.5 rounded-xl bg-slate-50 border border-slate-200 text-[11px] text-slate-600 space-y-1 leading-relaxed">
+              <div><strong class="text-slate-800">Auto-Fill (1/√D):</strong> Fills missing duty-cycle points from your 100% DC value assuming constant average Joule heating.</div>
+              <div><strong class="text-slate-800">Fit Missing (Power Law):</strong> Fits a log-log regression (A·D<sup>−B</sup>) using 2+ actual points to better match measured slope.</div>
+            </div>
+
+            <!-- Unsaved Changes Bar -->
+            <div id="table-dirty-bar" class="hidden flex flex-wrap items-center justify-between gap-2 px-4 py-2.5 rounded-xl bg-amber-50 border border-amber-300 text-xs">
+              <span class="font-semibold text-amber-900"><span id="table-dirty-count">0</span> unsaved edit(s) pending</span>
+              <div class="flex items-center gap-2">
+                <button type="button" onclick="discardTableEdits()" class="px-3 py-1 font-semibold rounded-lg bg-white hover:bg-slate-100 text-slate-700 border border-slate-300">Discard</button>
+                <button type="button" onclick="saveTableEdits()" class="px-3 py-1 font-semibold rounded-lg bg-brand-600 hover:bg-brand-700 text-white">Save Changes</button>
+              </div>
+            </div>
+
+            <!-- Manual Log Form -->
+            <form onsubmit="addManualPoint(event)" class="grid grid-cols-1 sm:grid-cols-4 gap-2.5 items-end p-3 rounded-xl bg-slate-50 border border-slate-200">
+              <div>
+                <label class="block text-[11px] font-semibold text-slate-700 mb-1">Duty Cycle (%)</label>
+                <input id="log-duty" type="number" step="0.1" min="0.1" max="100" required placeholder="e.g. 100" class="w-full px-3 py-1.5 text-xs rounded-lg border border-slate-300 bg-white outline-none focus:ring-2 focus:ring-brand-500">
+              </div>
+              <div>
+                <label class="block text-[11px] font-semibold text-slate-700 mb-1">Current (A) <span class="text-slate-400 font-normal">optional</span></label>
+                <input id="log-curr" type="number" step="0.01" placeholder="Auto-calc if blank" class="w-full px-3 py-1.5 text-xs rounded-lg border border-slate-300 bg-white outline-none focus:ring-2 focus:ring-brand-500">
+              </div>
+              <div>
+                <label class="block text-[11px] font-semibold text-slate-700 mb-1">Temp (°C) <span class="text-slate-400 font-normal">optional</span></label>
+                <input id="log-temp" type="number" step="0.1" placeholder="Auto-fill if blank" class="w-full px-3 py-1.5 text-xs rounded-lg border border-slate-300 bg-white outline-none focus:ring-2 focus:ring-brand-500">
+              </div>
+              <button type="submit" class="px-4 py-1.5 text-xs font-semibold text-white bg-brand-600 hover:bg-brand-700 rounded-lg transition h-[30px]">+ Log Point</button>
+            </form>
+
+            <div class="overflow-x-auto border border-slate-200 rounded-xl">
+              <table class="w-full text-left border-collapse text-xs">
+                <thead class="bg-slate-50 text-slate-600 border-b border-slate-200">
+                  <tr>
+                    <th class="py-2.5 px-3 font-semibold text-center">Duty (%)</th>
+                    <th class="py-2.5 px-3 font-semibold text-center">ON (ms)</th>
+                    <th class="py-2.5 px-3 font-semibold text-center">OFF (ms)</th>
+                    <th class="py-2.5 px-3 font-semibold text-center">Current (A)</th>
+                    <th class="py-2.5 px-3 font-semibold text-center">Temp (°C)</th>
+                    <th class="py-2.5 px-3 font-semibold text-center">Source</th>
+                    <th class="py-2.5 px-3 font-semibold text-center">Action</th>
+                  </tr>
+                </thead>
+                <tbody id="ccc-tbody" class="divide-y divide-slate-100"></tbody>
+              </table>
+            </div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- ==================== TAB 2: ACTUAL-CASE CALCULATOR ==================== -->
+    <section id="view-calculator" class="hidden w-full flex-col gap-6">
+      <div class="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
+        <!-- Left Input Panel -->
+        <div class="lg:col-span-4 bg-white rounded-2xl border border-slate-200 shadow-sm p-5 space-y-4">
+          <div>
+            <h2 class="text-sm font-bold text-slate-900">Actual-Case Solver</h2>
+            <p class="text-xs text-slate-500 mt-0.5">Size parallel force pins and check thermal/timing margin.</p>
+          </div>
+          <div>
+            <label class="block text-xs font-semibold text-slate-700 mb-1">Total Required Current (A)</label>
+            <input id="calc-total-i" type="number" step="0.01" value="400" oninput="runActualCaseCalc()" class="w-full px-3 py-2 text-sm font-semibold rounded-lg border border-slate-300 focus:ring-2 focus:ring-brand-500 outline-none">
+          </div>
+          <div>
+            <label class="block text-xs font-semibold text-slate-700 mb-1">Customer Timing Input Mode</label>
+            <select id="calc-mode" onchange="onCalcModeChange()" class="w-full px-3 py-2 text-xs font-semibold rounded-lg border border-slate-300 bg-white focus:ring-2 focus:ring-brand-500 outline-none">
+              <option value="i_on">Current + ON Time (solve min OFF-time)</option>
+              <option value="on_off">Current + ON &amp; OFF Time (verify duty)</option>
+              <option value="i_only">Current Only (DC / steady-state check)</option>
+            </select>
+          </div>
+          <div class="grid grid-cols-2 gap-3">
+            <div id="wrap-calc-on">
+              <label class="block text-xs font-semibold text-slate-700 mb-1">Pulse ON Time</label>
+              <div class="flex gap-1">
+                <input id="calc-on-val" type="number" step="0.1" value="1.0" oninput="runActualCaseCalc()" class="w-full px-2.5 py-2 text-xs rounded-lg border border-slate-300 outline-none">
+                <select id="calc-on-unit" onchange="runActualCaseCalc()" class="px-1.5 py-2 text-xs rounded-lg border border-slate-300 bg-white outline-none">
+                  <option value="us">µs</option>
+                  <option value="ms" selected>ms</option>
+                  <option value="s">s</option>
+                </select>
+              </div>
+            </div>
+            <div>
+              <label class="block text-xs font-semibold text-slate-700 mb-1">Force Pins (qty)</label>
+              <input id="calc-pins" type="number" step="1" min="1" value="10" oninput="runActualCaseCalc()" class="w-full px-3 py-2 text-xs font-semibold rounded-lg border border-slate-300 outline-none">
+            </div>
+          </div>
+          <div id="wrap-calc-off" class="hidden">
+            <label class="block text-xs font-semibold text-slate-700 mb-1">Pulse OFF Time</label>
+            <div class="flex gap-1">
+              <input id="calc-off-val" type="number" step="0.1" value="99.0" oninput="runActualCaseCalc()" class="w-full px-2.5 py-2 text-xs rounded-lg border border-slate-300 outline-none">
+              <select id="calc-off-unit" onchange="runActualCaseCalc()" class="px-1.5 py-2 text-xs rounded-lg border border-slate-300 bg-white outline-none">
+                <option value="us">µs</option>
+                <option value="ms" selected>ms</option>
+                <option value="s">s</option>
+              </select>
+            </div>
+          </div>
+          <div class="space-y-3 pt-2 border-t border-slate-100">
+            <div class="flex items-start justify-between gap-3">
+              <div>
+                <div class="text-xs font-semibold text-slate-700">Current-Sharing Factor</div>
+                <div class="text-[10px] text-slate-500">Uneven load across parallel pins.</div>
+                <span class="inline-block mt-1 px-2 py-0.5 rounded-md bg-slate-100 text-slate-600 text-[10px] font-medium">Typical: 0.80–0.90</span>
+              </div>
+              <input id="calc-share" type="number" step="0.01" min="0.1" max="1" value="0.85" oninput="runActualCaseCalc()" class="w-20 px-2.5 py-1.5 text-xs font-semibold text-center rounded-lg border border-slate-300 outline-none">
+            </div>
+            <div class="flex items-start justify-between gap-3">
+              <div>
+                <div class="text-xs font-semibold text-slate-700">Array Heating Factor</div>
+                <div class="text-[10px] text-slate-500">Mutual heating from adjacent pins.</div>
+                <span class="inline-block mt-1 px-2 py-0.5 rounded-md bg-slate-100 text-slate-600 text-[10px] font-medium">Typical: 0.85–0.95</span>
+              </div>
+              <input id="calc-array" type="number" step="0.01" min="0.1" max="1" value="0.90" oninput="runActualCaseCalc()" class="w-20 px-2.5 py-1.5 text-xs font-semibold text-center rounded-lg border border-slate-300 outline-none">
+            </div>
+          </div>
+          <div class="px-3.5 py-3 rounded-xl bg-slate-50 border border-slate-200 text-[11px] text-slate-600 space-y-1.5 leading-relaxed">
+            <div><strong class="text-slate-800">Force pins only:</strong> Exclude Kelvin sense pins from the count.</div>
+            <div><strong class="text-slate-800">Sharing Factor = 1.0:</strong> Assumes every parallel pin carries identical current (no tolerance or trace imbalance).</div>
+            <div><strong class="text-slate-800">Array Factor = 1.0:</strong> Assumes isolated single-pin cooling (ignores mutual heating from adjacent pins).</div>
+          </div>
+          <div class="p-3.5 rounded-xl bg-brand-50 border border-brand-200 space-y-1.5 text-xs">
+            <div class="text-[10px] font-bold text-brand-800 uppercase tracking-wider">Calculated Per-Pin Load</div>
+            <div class="flex justify-between">
+              <span class="text-slate-600">Ideal Nominal (1.0 × 1.0)</span>
+              <span id="res-i-nom" class="font-bold text-slate-900 tabular-nums">40.00 A/pin</span>
+            </div>
+            <div class="flex justify-between">
+              <span class="text-slate-600">Derated Effective (I_eff)</span>
+              <span id="res-i-eff" class="font-bold text-brand-700 tabular-nums">52.29 A/pin</span>
+            </div>
+            <div id="res-waveform-info" class="hidden flex justify-between pt-1 border-t border-brand-200">
+              <span class="text-slate-600">Actual Duty (Period)</span>
+              <span id="res-duty-actual" class="font-bold text-slate-900 tabular-nums">—</span>
+            </div>
+          </div>
+        </div>
+
+        <!-- Right Plot & Recommendation Table -->
+        <div class="lg:col-span-8 flex flex-col gap-5">
+          <div class="bg-white rounded-2xl border border-slate-200 shadow-sm p-5">
+            <div class="flex flex-wrap items-start justify-between gap-2 mb-3">
+              <div>
+                <h3 class="text-sm font-bold text-slate-900">Selected Pin Operation Range</h3>
+                <p id="calc-chart-subtitle" class="text-xs text-slate-500 mt-0.5">Select a pin row below to inspect its CCC curve.</p>
+              </div>
+              <span id="calc-selected-badge" class="px-2.5 py-1 rounded-full text-[11px] font-bold bg-brand-50 text-brand-700 border border-brand-200"></span>
+            </div>
+            <div class="relative h-64 w-full">
+              <canvas id="calc-ccc-chart"></canvas>
+            </div>
+          </div>
+
+          <div class="bg-white rounded-2xl border border-slate-200 shadow-sm p-5">
+            <div class="mb-3">
+              <h3 class="text-sm font-bold text-slate-900">Pin Recommendation</h3>
+              <p class="text-xs text-slate-500 mt-0.5">Click any row to inspect its CCC curve and derating drop above.</p>
+            </div>
+            <div class="pt-3 mb-4 border-t border-slate-100">
+              <div class="text-[10px] font-bold text-slate-500 uppercase tracking-wider mb-2">Status Legend</div>
+              <div class="grid grid-cols-1 sm:grid-cols-2 gap-2.5 text-[11px]">
+                <div class="flex items-center gap-3 p-2.5 rounded-xl bg-emerald-50/70 border border-emerald-200">
+                  <span class="px-3 py-1 rounded-full bg-emerald-100 border border-emerald-300 text-emerald-800 font-bold text-[10px] whitespace-nowrap min-w-[116px] text-center">SUITABLE</span>
+                  <span class="text-slate-600 leading-snug">Meets peak cap, thermal, and total test time limits.</span>
+                </div>
+                <div class="flex items-center gap-3 p-2.5 rounded-xl bg-amber-50/70 border border-amber-200">
+                  <span class="px-3 py-1 rounded-full bg-amber-100 border border-amber-300 text-amber-800 font-bold text-[10px] whitespace-nowrap min-w-[116px] text-center">LONG PERIOD</span>
+                  <span class="text-slate-600 leading-snug">Pulse period exceeds total test time; tip heating may rise.</span>
+                </div>
+                <div class="flex items-center gap-3 p-2.5 rounded-xl bg-rose-50/70 border border-rose-200">
+                  <span class="px-3 py-1 rounded-full bg-rose-100 border border-rose-300 text-rose-800 font-bold text-[10px] whitespace-nowrap min-w-[116px] text-center">OVER PEAK / DUTY</span>
+                  <span class="text-slate-600 leading-snug">Load exceeds pin peak cap or allowed waveform duty.</span>
+                </div>
+                <div class="flex items-center gap-3 p-2.5 rounded-xl bg-slate-50 border border-slate-200">
+                  <span class="px-3 py-1 rounded-full bg-slate-200/80 border border-slate-300 text-slate-700 font-bold text-[10px] whitespace-nowrap min-w-[116px] text-center">NO DATA</span>
+                  <span class="text-slate-600 leading-snug">No CCC reference record logged for this pin yet.</span>
+                </div>
+              </div>
+            </div>
+            <div class="overflow-x-auto border border-slate-200 rounded-xl">
+              <table class="w-full text-left border-collapse text-xs">
+                <thead class="bg-slate-50 text-slate-600 border-b border-slate-200">
+                  <tr>
+                    <th class="py-3 px-3 font-semibold whitespace-nowrap">Pin Details</th>
+                    <th class="py-3 px-2.5 font-semibold whitespace-nowrap text-right">100% DC</th>
+                    <th class="py-3 px-2.5 font-semibold whitespace-nowrap text-right">1% DC</th>
+                    <th class="py-3 px-2.5 font-semibold whitespace-nowrap text-right">Max %</th>
+                    <th class="py-3 px-2.5 font-semibold whitespace-nowrap text-right">Min TOTAL Time</th>
+                    <th class="py-3 px-2.5 font-semibold whitespace-nowrap text-right">Min OFF Time</th>
+                    <th class="py-3 px-3 font-semibold whitespace-nowrap text-center">Status</th>
+                  </tr>
+                </thead>
+                <tbody id="calc-results-body" class="divide-y divide-slate-100">
+                  <!-- Populated by JS -->
+                </tbody>
+              </table>
+            </div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- ==================== TAB 3: IMPORT DATA ==================== -->
+    <section id="view-import" class="hidden w-full flex-col gap-6">
+      <div class="w-full bg-white rounded-2xl border border-slate-200 shadow-sm p-5 sm:p-6 overflow-hidden">
+        <div class="mb-4 pb-3 border-b border-slate-100">
+          <h2 class="text-sm font-bold text-slate-900">Import Excel / CSV Data</h2>
+          <p class="text-xs text-slate-500 mt-0.5">Drop an <code>.xlsx</code>, <code>.xls</code>, or <code>.csv</code> file (supports F-CCC-01 layout or simple Duty / Current / Temp columns).</p>
+        </div>
+
+        <label for="file-input" class="flex flex-col items-center justify-center w-full h-36 border-2 border-dashed border-slate-300 hover:border-brand-500 rounded-2xl bg-slate-50 hover:bg-brand-50/30 cursor-pointer transition">
+          <div class="text-sm font-semibold text-slate-700">Click to choose Excel / CSV file</div>
+          <div id="imp-filename" class="text-xs text-slate-500 mt-1">No file selected</div>
+          <input id="file-input" type="file" accept=".xlsx,.xls,.csv" onchange="handleFileSelect(event)" class="hidden" />
+        </label>
+
+        <!-- Preview & Mapping Area -->
+        <div id="import-preview" class="hidden mt-6 w-full min-w-0 grid grid-cols-1 lg:grid-cols-12 gap-5 items-start">
+          <!-- Left Card: Target Pin, Unit, New Pin Details & Actions -->
+          <div class="lg:col-span-5 space-y-4">
+            <div class="p-4 rounded-xl bg-slate-50 border border-slate-200 space-y-3">
+              <div>
+                <label class="block text-xs font-semibold text-slate-700 mb-1">Target Pin</label>
+                <select id="imp-target-pin" onchange="onImportTargetPinChange()" class="w-full px-3 py-2 text-xs font-semibold rounded-lg border border-slate-300 bg-white outline-none focus:ring-2 focus:ring-brand-500"></select>
+              </div>
+              <div>
+                <label class="block text-xs font-semibold text-slate-700 mb-1">Temperature Unit</label>
+                <select id="imp-temp-unit" onchange="applyImportTempUnit()" class="w-full px-2.5 py-2 text-xs font-semibold rounded-lg border border-slate-300 bg-white outline-none">
+                  <option value="C">°C (Celsius)</option>
+                  <option value="K">K → °C (-273.15)</option>
+                </select>
+              </div>
+              <div class="flex flex-wrap items-center justify-end gap-2 pt-2 border-t border-slate-200">
+                <button type="button" onclick="addBlankImportRow()" class="px-3 py-2 text-xs font-semibold rounded-lg bg-white border border-slate-300 hover:bg-slate-100 text-slate-700 whitespace-nowrap">+ Add Row</button>
+                <button type="button" onclick="resetImportPreview()" class="px-3 py-2 text-xs font-semibold rounded-lg bg-white border border-slate-300 hover:bg-slate-100 text-slate-700 whitespace-nowrap">Reset</button>
+                <button type="button" onclick="fillMissingImportTemps()" class="px-3 py-2 text-xs font-semibold rounded-lg bg-amber-50 border border-amber-300 hover:bg-amber-100 text-amber-800 whitespace-nowrap">Fill Missing Temps</button>
+                <button type="button" onclick="initiateCommitImport()" class="px-4 py-2 text-xs font-semibold rounded-lg bg-brand-600 hover:bg-brand-700 text-white whitespace-nowrap">Commit Import</button>
+              </div>
+            </div>
+
+            <!-- New Pin Fields (shown when __NEW__ selected) -->
+            <div id="imp-new-pin-box" class="hidden space-y-3 p-4 rounded-xl bg-brand-50/60 border border-brand-200">
+              <div class="text-xs font-bold text-brand-900">New Pin Details <span class="font-normal text-brand-700">(auto-extracted from file where available)</span></div>
+              <div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <div>
+                  <label class="block text-xs font-semibold text-brand-900 mb-1">Part Number *</label>
+                  <input id="imp-new-pn" type="text" placeholder="e.g. IP-NEW-001" class="w-full px-3 py-1.5 text-xs font-semibold rounded-lg border border-brand-300 bg-white outline-none">
+                </div>
+                <div>
+                  <label class="block text-xs font-semibold text-brand-900 mb-1">Pin Name *</label>
+                  <input id="imp-new-pin-name" type="text" placeholder="e.g. Alpha G3 Inner Pin" class="w-full px-3 py-1.5 text-xs rounded-lg border border-brand-300 bg-white outline-none">
+                </div>
+              </div>
+              <div>
+                <label class="block text-xs font-semibold text-brand-900 mb-1">Pin Family *</label>
+                <select id="imp-new-family-select" onchange="onImpFamilySelectChange()" class="w-full px-3 py-1.5 text-xs font-semibold rounded-lg border border-brand-300 bg-white outline-none"></select>
+                <input id="imp-new-name" type="text" placeholder="e.g. Alpha G3" class="hidden w-full mt-1.5 px-3 py-1.5 text-xs rounded-lg border border-brand-300 bg-white outline-none">
+              </div>
+              <div class="grid grid-cols-2 gap-3">
+                <div>
+                  <label class="block text-xs font-semibold text-brand-900 mb-1">Material</label>
+                  <select id="imp-new-mat-select" onchange="onImpMaterialSelectChange()" class="w-full px-3 py-1.5 text-xs font-semibold rounded-lg border border-brand-300 bg-white outline-none">
+                    <option value="BeCu">BeCu</option>
+                    <option value="BeNi">BeNi</option>
+                    <option value="__ADD_NEW__">+ Add New...</option>
+                  </select>
+                  <input id="imp-new-mat" type="text" placeholder="Enter material" class="hidden w-full mt-1.5 px-3 py-1.5 text-xs rounded-lg border border-brand-300 bg-white outline-none">
+                </div>
+                <div>
+                  <label class="block text-xs font-semibold text-brand-900 mb-1">Revision</label>
+                  <input id="imp-new-rev" type="text" value="0" class="w-full px-3 py-1.5 text-xs rounded-lg border border-brand-300 bg-white outline-none">
+                </div>
+              </div>
+              <div class="grid grid-cols-3 gap-2">
+                <div>
+                  <label class="block text-xs font-semibold text-brand-900 mb-1">Test Time (ms)</label>
+                  <input id="imp-new-period" type="number" step="0.1" value="100.0" class="w-full px-2.5 py-1.5 text-xs rounded-lg border border-brand-300 bg-white outline-none">
+                </div>
+                <div>
+                  <label class="block text-xs font-semibold text-brand-900 mb-1">Ambient (°C)</label>
+                  <input id="imp-new-amb" type="number" step="0.1" value="25.0" class="w-full px-2.5 py-1.5 text-xs rounded-lg border border-brand-300 bg-white outline-none">
+                </div>
+                <div>
+                  <label class="block text-xs font-semibold text-brand-900 mb-1">ΔT Limit (°C)</label>
+                  <input id="imp-new-dt" type="number" step="0.1" value="20.0" class="w-full px-2.5 py-1.5 text-xs rounded-lg border border-brand-300 bg-white outline-none">
+                </div>
+              </div>
+              <div>
+                <label class="block text-xs font-semibold text-brand-900 mb-1">Notes</label>
+                <input id="imp-new-notes" type="text" placeholder="Optional notes from file or lab setup" class="w-full px-3 py-1.5 text-xs rounded-lg border border-brand-300 bg-white outline-none">
+              </div>
+            </div>
+          </div>
+
+          <!-- Right Card: Full Preview Table (No Vertical Scroll) -->
+          <div class="lg:col-span-7 overflow-x-auto border border-slate-200 rounded-xl">
+            <table class="w-full text-center border-collapse text-xs">
+              <thead class="bg-slate-50 text-slate-600 border-b border-slate-200">
+                <tr>
+                  <th class="py-2.5 px-3 font-semibold text-center whitespace-nowrap">Duty Cycle (%)</th>
+                  <th class="py-2.5 px-3 font-semibold text-center whitespace-nowrap">Current (A)</th>
+                  <th class="py-2.5 px-3 font-semibold text-center whitespace-nowrap">Temp (°C)</th>
+                  <th class="py-2.5 px-3 font-semibold text-center whitespace-nowrap w-24">Action</th>
+                </tr>
+              </thead>
+              <tbody id="imp-preview-body" class="divide-y divide-slate-100"></tbody>
+            </table>
+          </div>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <script>
+    // =========================================================================
+    // 1. STATE & CONSTANTS
+    // =========================================================================
+    // Prefill your Supabase credentials here to auto-connect & load on startup
+    const SUPABASE_CONFIG = {
+      url: 'https://oqovfgkcxfnwklcwpked.supabase.co',      // e.g. 'https://xyzcompany.supabase.co'
+      anonKey: 'sb_publishable_hmsG5wjD6TiTWkFqufcnDQ_1V0O-EBw'   // e.g. 'eyJhbGciOiJIUzI1NiIsInR5cCI6...'
+    };
+
+    const DEFAULT_DUTIES = [1, 2, 3, 4, 5, 6, 8, 10, 12.5, 15, 17.5, 20, 25, 30, 35, 40, 50, 60, 70, 80, 90, 100];
+
+    const ICON_CALC = `<svg class="w-4 h-4" fill="none" stroke="currentColor" stroke-width="1.8" viewBox="0 0 24 24"><rect x="4" y="2" width="16" height="20" rx="2"/><line x1="8" y1="6" x2="16" y2="6"/><line x1="8" y1="11" x2="8" y2="11.01"/><line x1="12" y1="11" x2="12" y2="11.01"/><line x1="16" y1="11" x2="16" y2="11.01"/><line x1="8" y1="15" x2="8" y2="15.01"/><line x1="12" y1="15" x2="12" y2="15.01"/><line x1="16" y1="15" x2="16" y2="15.01"/></svg>`;
+    const ICON_TRASH = `<svg class="w-4 h-4" fill="none" stroke="currentColor" stroke-width="1.8" viewBox="0 0 24 24"><polyline points="3 6 5 6 21 6"/><path d="M19 6l-1 14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2L5 6m3 0V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"/></svg>`;
+
+    const state = {
+      connected: false,
+      supabase: null,
+      selectedPin: 'AP-KI-3-0343-0808-SA-E::0',
+      chartXMode: 'duty',
+      pendingImport: [],
+      pendingImportOriginal: [],
+      pendingImportFileBase: '',
+      overwriteSelections: [],
+      pins: [
+        { part_number: 'AP-KI-3-0343-0808-SA-E', pin_name: 'Alpha G3 Inner Pin', name: 'Alpha G3', rev: '0', material: 'BeNi', thickness_mm: 0.2, x_mm: 0, y_mm: 0, kelvin_mode: 'force_sense', ref_period_ms: 100, ambient_c: 24.8, delta_t_target_c: 20, peak_cap_a: 12.17, notes: 'Imported from CCC - AP-KI-3-0343-0808-SA-E.xlsx' },
+        { part_number: 'AP-KI-3-0343-2020-E', pin_name: 'Alpha G3 Inner Pin', name: 'Alpha G3', rev: '0', material: 'BeCu', thickness_mm: 0.2, x_mm: 0, y_mm: 0, kelvin_mode: 'force_sense', ref_period_ms: 100, ambient_c: 24.8, delta_t_target_c: 20, peak_cap_a: 56.51, notes: 'Imported from CCC - AP-KI-3-0343-2020-E.xlsx' },
+        { part_number: 'AP-KO-3-0343-0808-SA-E', pin_name: 'Alpha G3 Outer Pin', name: 'Alpha G3', rev: '0', material: 'BeNi', thickness_mm: 0.2, x_mm: 0, y_mm: 0, kelvin_mode: 'force_sense', ref_period_ms: 100, ambient_c: 24.8, delta_t_target_c: 20, peak_cap_a: 13.25, notes: 'Imported from CCC - AP-KO-3-0343-0808-SA-E.xlsx' },
+        { part_number: 'AP-KO-3-0343-2020-E', pin_name: 'Alpha G3 Outer Pin', name: 'Alpha G3', rev: '0', material: 'BeCu', thickness_mm: 0.2, x_mm: 0, y_mm: 0, kelvin_mode: 'force_sense', ref_period_ms: 100, ambient_c: 24.8, delta_t_target_c: 20, peak_cap_a: 59.38, notes: 'Imported from CCC - AP-KO-3-0343-2020-E.xlsx' },
+        { part_number: 'GI-1388-3131-E', pin_name: 'Gamma HD Inner Pin', name: 'Gamma HD', rev: '0', material: 'BeCu', thickness_mm: 0.2, x_mm: 0, y_mm: 0, kelvin_mode: 'force_sense', ref_period_ms: 100, ambient_c: 25, delta_t_target_c: 20, peak_cap_a: 50.4, notes: 'Imported from GI-1388-3131-E.xlsx' },
+        { part_number: 'GO-1388-3131-E', pin_name: 'Gamma HD Outer Pin', name: 'Gamma HD', rev: '0', material: 'BeCu', thickness_mm: 0.2, x_mm: 0, y_mm: 0, kelvin_mode: 'force_sense', ref_period_ms: 100, ambient_c: 25, delta_t_target_c: 20, peak_cap_a: 55.4, notes: 'Imported from GO-1388-3131-E.xlsx' }
+      ],
+      points: [
+        { pin_part_number: 'AP-KI-3-0343-0808-SA-E', duty_pct: 1, on_ms: 1, off_ms: 99, current_a: 12.17, measured_temp_c: 44.8, source_type: 'IMPORTED' },
+        { pin_part_number: 'AP-KI-3-0343-0808-SA-E', duty_pct: 2, on_ms: 2, off_ms: 98, current_a: 8.64, measured_temp_c: 44.8, source_type: 'IMPORTED' },
+        { pin_part_number: 'AP-KI-3-0343-0808-SA-E', duty_pct: 3, on_ms: 3, off_ms: 97, current_a: 7.07, measured_temp_c: 44.8, source_type: 'IMPORTED' },
+        { pin_part_number: 'AP-KI-3-0343-0808-SA-E', duty_pct: 4, on_ms: 4, off_ms: 96, current_a: 6.14, measured_temp_c: 44.8, source_type: 'IMPORTED' },
+        { pin_part_number: 'AP-KI-3-0343-0808-SA-E', duty_pct: 5, on_ms: 5, off_ms: 95, current_a: 5.5, measured_temp_c: 44.8, source_type: 'IMPORTED' },
+        { pin_part_number: 'AP-KI-3-0343-0808-SA-E', duty_pct: 6, on_ms: 6, off_ms: 94, current_a: 5.02, measured_temp_c: 44.8, source_type: 'IMPORTED' },
+        { pin_part_number: 'AP-KI-3-0343-0808-SA-E', duty_pct: 8, on_ms: 8, off_ms: 92, current_a: 4.36, measured_temp_c: 44.8, source_type: 'IMPORTED' },
+        { pin_part_number: 'AP-KI-3-0343-0808-SA-E', duty_pct: 10, on_ms: 10, off_ms: 90, current_a: 3.9, measured_temp_c: 44.8, source_type: 'IMPORTED' },
+        { pin_part_number: 'AP-KI-3-0343-0808-SA-E', duty_pct: 12.5, on_ms: 12.5, off_ms: 87.5, current_a: 3.49, measured_temp_c: 44.8, source_type: 'IMPORTED' },
+        { pin_part_number: 'AP-KI-3-0343-0808-SA-E', duty_pct: 15, on_ms: 15, off_ms: 85, current_a: 3.19, measured_temp_c: 44.8, source_type: 'IMPORTED' },
+        { pin_part_number: 'AP-KI-3-0343-0808-SA-E', duty_pct: 17.5, on_ms: 17.5, off_ms: 82.5, current_a: 2.96, measured_temp_c: 44.8, source_type: 'IMPORTED' },
+        { pin_part_number: 'AP-KI-3-0343-0808-SA-E', duty_pct: 20, on_ms: 20, off_ms: 80, current_a: 2.77, measured_temp_c: 44.8, source_type: 'IMPORTED' },
+        { pin_part_number: 'AP-KI-3-0343-0808-SA-E', duty_pct: 25, on_ms: 25, off_ms: 75, current_a: 2.48, measured_temp_c: 44.8, source_type: 'IMPORTED' },
+        { pin_part_number: 'AP-KI-3-0343-0808-SA-E', duty_pct: 30, on_ms: 30, off_ms: 70, current_a: 2.27, measured_temp_c: 44.8, source_type: 'IMPORTED' },
+        { pin_part_number: 'AP-KI-3-0343-0808-SA-E', duty_pct: 35, on_ms: 35, off_ms: 65, current_a: 2.1, measured_temp_c: 44.8, source_type: 'IMPORTED' },
+        { pin_part_number: 'AP-KI-3-0343-0808-SA-E', duty_pct: 40, on_ms: 40, off_ms: 60, current_a: 1.97, measured_temp_c: 44.8, source_type: 'IMPORTED' },
+        { pin_part_number: 'AP-KI-3-0343-0808-SA-E', duty_pct: 50, on_ms: 50, off_ms: 50, current_a: 1.76, measured_temp_c: 44.8, source_type: 'IMPORTED' },
+        { pin_part_number: 'AP-KI-3-0343-0808-SA-E', duty_pct: 60, on_ms: 60, off_ms: 40, current_a: 1.61, measured_temp_c: 44.8, source_type: 'IMPORTED' },
+        { pin_part_number: 'AP-KI-3-0343-0808-SA-E', duty_pct: 70, on_ms: 70, off_ms: 30, current_a: 1.49, measured_temp_c: 44.8, source_type: 'IMPORTED' },
+        { pin_part_number: 'AP-KI-3-0343-0808-SA-E', duty_pct: 80, on_ms: 80, off_ms: 20, current_a: 1.4, measured_temp_c: 44.8, source_type: 'IMPORTED' },
+        { pin_part_number: 'AP-KI-3-0343-0808-SA-E', duty_pct: 90, on_ms: 90, off_ms: 10, current_a: 1.32, measured_temp_c: 44.8, source_type: 'IMPORTED' },
+        { pin_part_number: 'AP-KI-3-0343-0808-SA-E', duty_pct: 100, on_ms: 100, off_ms: 0, current_a: 1.25, measured_temp_c: 44.8, source_type: 'MEASURED' },
+        { pin_part_number: 'AP-KI-3-0343-2020-E', duty_pct: 1, on_ms: 1, off_ms: 99, current_a: 56.51, measured_temp_c: 44.8, source_type: 'IMPORTED' },
+        { pin_part_number: 'AP-KI-3-0343-2020-E', duty_pct: 2, on_ms: 2, off_ms: 98, current_a: 39.62, measured_temp_c: 44.8, source_type: 'IMPORTED' },
+        { pin_part_number: 'AP-KI-3-0343-2020-E', duty_pct: 3, on_ms: 3, off_ms: 97, current_a: 32.2, measured_temp_c: 44.8, source_type: 'IMPORTED' },
+        { pin_part_number: 'AP-KI-3-0343-2020-E', duty_pct: 4, on_ms: 4, off_ms: 96, current_a: 27.79, measured_temp_c: 44.8, source_type: 'IMPORTED' },
+        { pin_part_number: 'AP-KI-3-0343-2020-E', duty_pct: 5, on_ms: 5, off_ms: 95, current_a: 24.79, measured_temp_c: 44.8, source_type: 'IMPORTED' },
+        { pin_part_number: 'AP-KI-3-0343-2020-E', duty_pct: 6, on_ms: 6, off_ms: 94, current_a: 22.58, measured_temp_c: 44.8, source_type: 'IMPORTED' },
+        { pin_part_number: 'AP-KI-3-0343-2020-E', duty_pct: 8, on_ms: 8, off_ms: 92, current_a: 19.49, measured_temp_c: 44.8, source_type: 'IMPORTED' },
+        { pin_part_number: 'AP-KI-3-0343-2020-E', duty_pct: 10, on_ms: 10, off_ms: 90, current_a: 17.38, measured_temp_c: 44.8, source_type: 'IMPORTED' },
+        { pin_part_number: 'AP-KI-3-0343-2020-E', duty_pct: 12.5, on_ms: 12.5, off_ms: 87.5, current_a: 15.51, measured_temp_c: 44.8, source_type: 'IMPORTED' },
+        { pin_part_number: 'AP-KI-3-0343-2020-E', duty_pct: 15, on_ms: 15, off_ms: 85, current_a: 14.12, measured_temp_c: 44.8, source_type: 'IMPORTED' },
+        { pin_part_number: 'AP-KI-3-0343-2020-E', duty_pct: 17.5, on_ms: 17.5, off_ms: 82.5, current_a: 13.05, measured_temp_c: 44.8, source_type: 'IMPORTED' },
+        { pin_part_number: 'AP-KI-3-0343-2020-E', duty_pct: 20, on_ms: 20, off_ms: 80, current_a: 12.19, measured_temp_c: 44.8, source_type: 'IMPORTED' },
+        { pin_part_number: 'AP-KI-3-0343-2020-E', duty_pct: 25, on_ms: 25, off_ms: 75, current_a: 10.87, measured_temp_c: 44.8, source_type: 'IMPORTED' },
+        { pin_part_number: 'AP-KI-3-0343-2020-E', duty_pct: 30, on_ms: 30, off_ms: 70, current_a: 9.9, measured_temp_c: 44.8, source_type: 'IMPORTED' },
+        { pin_part_number: 'AP-KI-3-0343-2020-E', duty_pct: 35, on_ms: 35, off_ms: 65, current_a: 9.15, measured_temp_c: 44.8, source_type: 'IMPORTED' },
+        { pin_part_number: 'AP-KI-3-0343-2020-E', duty_pct: 40, on_ms: 40, off_ms: 60, current_a: 8.55, measured_temp_c: 44.8, source_type: 'IMPORTED' },
+        { pin_part_number: 'AP-KI-3-0343-2020-E', duty_pct: 50, on_ms: 50, off_ms: 50, current_a: 7.62, measured_temp_c: 44.8, source_type: 'IMPORTED' },
+        { pin_part_number: 'AP-KI-3-0343-2020-E', duty_pct: 60, on_ms: 60, off_ms: 40, current_a: 6.95, measured_temp_c: 44.8, source_type: 'IMPORTED' },
+        { pin_part_number: 'AP-KI-3-0343-2020-E', duty_pct: 70, on_ms: 70, off_ms: 30, current_a: 6.42, measured_temp_c: 44.8, source_type: 'IMPORTED' },
+        { pin_part_number: 'AP-KI-3-0343-2020-E', duty_pct: 80, on_ms: 80, off_ms: 20, current_a: 5.99, measured_temp_c: 44.8, source_type: 'IMPORTED' },
+        { pin_part_number: 'AP-KI-3-0343-2020-E', duty_pct: 90, on_ms: 90, off_ms: 10, current_a: 5.64, measured_temp_c: 44.8, source_type: 'IMPORTED' },
+        { pin_part_number: 'AP-KI-3-0343-2020-E', duty_pct: 100, on_ms: 100, off_ms: 0, current_a: 5.35, measured_temp_c: 44.8, source_type: 'IMPORTED' },
+        { pin_part_number: 'AP-KO-3-0343-0808-SA-E', duty_pct: 1, on_ms: 1, off_ms: 99, current_a: 13.25, measured_temp_c: 44.8, source_type: 'IMPORTED' },
+        { pin_part_number: 'AP-KO-3-0343-0808-SA-E', duty_pct: 2, on_ms: 2, off_ms: 98, current_a: 9.38, measured_temp_c: 44.8, source_type: 'IMPORTED' },
+        { pin_part_number: 'AP-KO-3-0343-0808-SA-E', duty_pct: 3, on_ms: 3, off_ms: 97, current_a: 7.67, measured_temp_c: 44.8, source_type: 'IMPORTED' },
+        { pin_part_number: 'AP-KO-3-0343-0808-SA-E', duty_pct: 4, on_ms: 4, off_ms: 96, current_a: 6.65, measured_temp_c: 44.8, source_type: 'IMPORTED' },
+        { pin_part_number: 'AP-KO-3-0343-0808-SA-E', duty_pct: 5, on_ms: 5, off_ms: 95, current_a: 5.95, measured_temp_c: 44.8, source_type: 'IMPORTED' },
+        { pin_part_number: 'AP-KO-3-0343-0808-SA-E', duty_pct: 6, on_ms: 6, off_ms: 94, current_a: 5.43, measured_temp_c: 44.8, source_type: 'IMPORTED' },
+        { pin_part_number: 'AP-KO-3-0343-0808-SA-E', duty_pct: 8, on_ms: 8, off_ms: 92, current_a: 4.71, measured_temp_c: 44.8, source_type: 'IMPORTED' },
+        { pin_part_number: 'AP-KO-3-0343-0808-SA-E', duty_pct: 10, on_ms: 10, off_ms: 90, current_a: 4.21, measured_temp_c: 44.8, source_type: 'IMPORTED' },
+        { pin_part_number: 'AP-KO-3-0343-0808-SA-E', duty_pct: 12.5, on_ms: 12.5, off_ms: 87.5, current_a: 3.77, measured_temp_c: 44.8, source_type: 'IMPORTED' },
+        { pin_part_number: 'AP-KO-3-0343-0808-SA-E', duty_pct: 15, on_ms: 15, off_ms: 85, current_a: 3.44, measured_temp_c: 44.8, source_type: 'IMPORTED' },
+        { pin_part_number: 'AP-KO-3-0343-0808-SA-E', duty_pct: 17.5, on_ms: 17.5, off_ms: 82.5, current_a: 3.19, measured_temp_c: 44.8, source_type: 'IMPORTED' },
+        { pin_part_number: 'AP-KO-3-0343-0808-SA-E', duty_pct: 20, on_ms: 20, off_ms: 80, current_a: 2.98, measured_temp_c: 44.8, source_type: 'IMPORTED' },
+        { pin_part_number: 'AP-KO-3-0343-0808-SA-E', duty_pct: 25, on_ms: 25, off_ms: 75, current_a: 2.67, measured_temp_c: 44.8, source_type: 'IMPORTED' },
+        { pin_part_number: 'AP-KO-3-0343-0808-SA-E', duty_pct: 30, on_ms: 30, off_ms: 70, current_a: 2.44, measured_temp_c: 44.8, source_type: 'IMPORTED' },
+        { pin_part_number: 'AP-KO-3-0343-0808-SA-E', duty_pct: 35, on_ms: 35, off_ms: 65, current_a: 2.26, measured_temp_c: 44.8, source_type: 'IMPORTED' },
+        { pin_part_number: 'AP-KO-3-0343-0808-SA-E', duty_pct: 40, on_ms: 40, off_ms: 60, current_a: 2.11, measured_temp_c: 44.8, source_type: 'IMPORTED' },
+        { pin_part_number: 'AP-KO-3-0343-0808-SA-E', duty_pct: 50, on_ms: 50, off_ms: 50, current_a: 1.89, measured_temp_c: 44.8, source_type: 'IMPORTED' },
+        { pin_part_number: 'AP-KO-3-0343-0808-SA-E', duty_pct: 60, on_ms: 60, off_ms: 40, current_a: 1.73, measured_temp_c: 44.8, source_type: 'IMPORTED' },
+        { pin_part_number: 'AP-KO-3-0343-0808-SA-E', duty_pct: 70, on_ms: 70, off_ms: 30, current_a: 1.6, measured_temp_c: 44.8, source_type: 'IMPORTED' },
+        { pin_part_number: 'AP-KO-3-0343-0808-SA-E', duty_pct: 80, on_ms: 80, off_ms: 20, current_a: 1.49, measured_temp_c: 44.8, source_type: 'IMPORTED' },
+        { pin_part_number: 'AP-KO-3-0343-0808-SA-E', duty_pct: 90, on_ms: 90, off_ms: 10, current_a: 1.41, measured_temp_c: 44.8, source_type: 'IMPORTED' },
+        { pin_part_number: 'AP-KO-3-0343-0808-SA-E', duty_pct: 100, on_ms: 100, off_ms: 0, current_a: 1.34, measured_temp_c: 44.8, source_type: 'MEASURED' },
+        { pin_part_number: 'AP-KO-3-0343-2020-E', duty_pct: 1, on_ms: 1, off_ms: 99, current_a: 59.38, measured_temp_c: 44.8, source_type: 'IMPORTED' },
+        { pin_part_number: 'AP-KO-3-0343-2020-E', duty_pct: 2, on_ms: 2, off_ms: 98, current_a: 41.75, measured_temp_c: 44.8, source_type: 'IMPORTED' },
+        { pin_part_number: 'AP-KO-3-0343-2020-E', duty_pct: 3, on_ms: 3, off_ms: 97, current_a: 33.98, measured_temp_c: 44.8, source_type: 'IMPORTED' },
+        { pin_part_number: 'AP-KO-3-0343-2020-E', duty_pct: 4, on_ms: 4, off_ms: 96, current_a: 29.36, measured_temp_c: 44.8, source_type: 'IMPORTED' },
+        { pin_part_number: 'AP-KO-3-0343-2020-E', duty_pct: 5, on_ms: 5, off_ms: 95, current_a: 26.21, measured_temp_c: 44.8, source_type: 'IMPORTED' },
+        { pin_part_number: 'AP-KO-3-0343-2020-E', duty_pct: 6, on_ms: 6, off_ms: 94, current_a: 23.89, measured_temp_c: 44.8, source_type: 'IMPORTED' },
+        { pin_part_number: 'AP-KO-3-0343-2020-E', duty_pct: 8, on_ms: 8, off_ms: 92, current_a: 20.65, measured_temp_c: 44.8, source_type: 'IMPORTED' },
+        { pin_part_number: 'AP-KO-3-0343-2020-E', duty_pct: 10, on_ms: 10, off_ms: 90, current_a: 18.43, measured_temp_c: 44.8, source_type: 'IMPORTED' },
+        { pin_part_number: 'AP-KO-3-0343-2020-E', duty_pct: 12.5, on_ms: 12.5, off_ms: 87.5, current_a: 16.46, measured_temp_c: 44.8, source_type: 'IMPORTED' },
+        { pin_part_number: 'AP-KO-3-0343-2020-E', duty_pct: 15, on_ms: 15, off_ms: 85, current_a: 15, measured_temp_c: 44.8, source_type: 'IMPORTED' },
+        { pin_part_number: 'AP-KO-3-0343-2020-E', duty_pct: 17.5, on_ms: 17.5, off_ms: 82.5, current_a: 13.87, measured_temp_c: 44.8, source_type: 'IMPORTED' },
+        { pin_part_number: 'AP-KO-3-0343-2020-E', duty_pct: 20, on_ms: 20, off_ms: 80, current_a: 12.96, measured_temp_c: 44.8, source_type: 'IMPORTED' },
+        { pin_part_number: 'AP-KO-3-0343-2020-E', duty_pct: 25, on_ms: 25, off_ms: 75, current_a: 11.57, measured_temp_c: 44.8, source_type: 'IMPORTED' },
+        { pin_part_number: 'AP-KO-3-0343-2020-E', duty_pct: 30, on_ms: 30, off_ms: 70, current_a: 10.55, measured_temp_c: 44.8, source_type: 'IMPORTED' },
+        { pin_part_number: 'AP-KO-3-0343-2020-E', duty_pct: 35, on_ms: 35, off_ms: 65, current_a: 9.75, measured_temp_c: 44.8, source_type: 'IMPORTED' },
+        { pin_part_number: 'AP-KO-3-0343-2020-E', duty_pct: 40, on_ms: 40, off_ms: 60, current_a: 9.12, measured_temp_c: 44.8, source_type: 'IMPORTED' },
+        { pin_part_number: 'AP-KO-3-0343-2020-E', duty_pct: 50, on_ms: 50, off_ms: 50, current_a: 8.14, measured_temp_c: 44.8, source_type: 'IMPORTED' },
+        { pin_part_number: 'AP-KO-3-0343-2020-E', duty_pct: 60, on_ms: 60, off_ms: 40, current_a: 7.42, measured_temp_c: 44.8, source_type: 'IMPORTED' },
+        { pin_part_number: 'AP-KO-3-0343-2020-E', duty_pct: 70, on_ms: 70, off_ms: 30, current_a: 6.86, measured_temp_c: 44.8, source_type: 'IMPORTED' },
+        { pin_part_number: 'AP-KO-3-0343-2020-E', duty_pct: 80, on_ms: 80, off_ms: 20, current_a: 6.41, measured_temp_c: 44.8, source_type: 'IMPORTED' },
+        { pin_part_number: 'AP-KO-3-0343-2020-E', duty_pct: 90, on_ms: 90, off_ms: 10, current_a: 6.04, measured_temp_c: 44.8, source_type: 'IMPORTED' },
+        { pin_part_number: 'AP-KO-3-0343-2020-E', duty_pct: 100, on_ms: 100, off_ms: 0, current_a: 5.72, measured_temp_c: 44.8, source_type: 'IMPORTED' },
+        { pin_part_number: 'GI-1388-3131-E', duty_pct: 1, on_ms: 1, off_ms: 99, current_a: 50.4, measured_temp_c: 45, source_type: 'IMPORTED' },
+        { pin_part_number: 'GI-1388-3131-E', duty_pct: 2, on_ms: 2, off_ms: 98, current_a: 35.7, measured_temp_c: 45, source_type: 'IMPORTED' },
+        { pin_part_number: 'GI-1388-3131-E', duty_pct: 3, on_ms: 3, off_ms: 97, current_a: 29.7, measured_temp_c: 45, source_type: 'IMPORTED' },
+        { pin_part_number: 'GI-1388-3131-E', duty_pct: 4, on_ms: 4, off_ms: 96, current_a: 25.7, measured_temp_c: 45, source_type: 'IMPORTED' },
+        { pin_part_number: 'GI-1388-3131-E', duty_pct: 5, on_ms: 5, off_ms: 95, current_a: 23.3, measured_temp_c: 45, source_type: 'IMPORTED' },
+        { pin_part_number: 'GI-1388-3131-E', duty_pct: 6, on_ms: 6, off_ms: 94, current_a: 21.25, measured_temp_c: 45, source_type: 'IMPORTED' },
+        { pin_part_number: 'GI-1388-3131-E', duty_pct: 8, on_ms: 8, off_ms: 92, current_a: 18.4, measured_temp_c: 45, source_type: 'IMPORTED' },
+        { pin_part_number: 'GI-1388-3131-E', duty_pct: 10, on_ms: 10, off_ms: 90, current_a: 16.45, measured_temp_c: 45, source_type: 'IMPORTED' },
+        { pin_part_number: 'GI-1388-3131-E', duty_pct: 13, on_ms: 13, off_ms: 87, current_a: 14.4, measured_temp_c: 45, source_type: 'IMPORTED' },
+        { pin_part_number: 'GI-1388-3131-E', duty_pct: 15, on_ms: 15, off_ms: 85, current_a: 13.5, measured_temp_c: 45, source_type: 'IMPORTED' },
+        { pin_part_number: 'GI-1388-3131-E', duty_pct: 18, on_ms: 18, off_ms: 82, current_a: 12.25, measured_temp_c: 45, source_type: 'IMPORTED' },
+        { pin_part_number: 'GI-1388-3131-E', duty_pct: 20, on_ms: 20, off_ms: 80, current_a: 11.6, measured_temp_c: 45, source_type: 'IMPORTED' },
+        { pin_part_number: 'GI-1388-3131-E', duty_pct: 25, on_ms: 25, off_ms: 75, current_a: 10.4, measured_temp_c: 45, source_type: 'IMPORTED' },
+        { pin_part_number: 'GI-1388-3131-E', duty_pct: 30, on_ms: 30, off_ms: 70, current_a: 9.5, measured_temp_c: 45, source_type: 'IMPORTED' },
+        { pin_part_number: 'GI-1388-3131-E', duty_pct: 35, on_ms: 35, off_ms: 65, current_a: 8.85, measured_temp_c: 45, source_type: 'IMPORTED' },
+        { pin_part_number: 'GI-1388-3131-E', duty_pct: 40, on_ms: 40, off_ms: 60, current_a: 8.23, measured_temp_c: 45, source_type: 'IMPORTED' },
+        { pin_part_number: 'GI-1388-3131-E', duty_pct: 50, on_ms: 50, off_ms: 50, current_a: 7.33, measured_temp_c: 45, source_type: 'IMPORTED' },
+        { pin_part_number: 'GI-1388-3131-E', duty_pct: 60, on_ms: 60, off_ms: 40, current_a: 6.7, measured_temp_c: 45, source_type: 'IMPORTED' },
+        { pin_part_number: 'GI-1388-3131-E', duty_pct: 70, on_ms: 70, off_ms: 30, current_a: 6.2, measured_temp_c: 45, source_type: 'IMPORTED' },
+        { pin_part_number: 'GI-1388-3131-E', duty_pct: 80, on_ms: 80, off_ms: 20, current_a: 5.8, measured_temp_c: 45, source_type: 'IMPORTED' },
+        { pin_part_number: 'GI-1388-3131-E', duty_pct: 90, on_ms: 90, off_ms: 10, current_a: 5.45, measured_temp_c: 45, source_type: 'IMPORTED' },
+        { pin_part_number: 'GI-1388-3131-E', duty_pct: 100, on_ms: 100, off_ms: 0, current_a: 5.13, measured_temp_c: 45, source_type: 'IMPORTED' },
+        { pin_part_number: 'GO-1388-3131-E', duty_pct: 1, on_ms: 1, off_ms: 99, current_a: 55.4, measured_temp_c: 45, source_type: 'IMPORTED' },
+        { pin_part_number: 'GO-1388-3131-E', duty_pct: 2, on_ms: 2, off_ms: 98, current_a: 38.3, measured_temp_c: 45, source_type: 'IMPORTED' },
+        { pin_part_number: 'GO-1388-3131-E', duty_pct: 3, on_ms: 3, off_ms: 97, current_a: 31.7, measured_temp_c: 45, source_type: 'IMPORTED' },
+        { pin_part_number: 'GO-1388-3131-E', duty_pct: 4, on_ms: 4, off_ms: 96, current_a: 27.5, measured_temp_c: 45, source_type: 'IMPORTED' },
+        { pin_part_number: 'GO-1388-3131-E', duty_pct: 5, on_ms: 5, off_ms: 95, current_a: 24.7, measured_temp_c: 45, source_type: 'IMPORTED' },
+        { pin_part_number: 'GO-1388-3131-E', duty_pct: 6, on_ms: 6, off_ms: 94, current_a: 22.6, measured_temp_c: 45, source_type: 'IMPORTED' },
+        { pin_part_number: 'GO-1388-3131-E', duty_pct: 8, on_ms: 8, off_ms: 92, current_a: 19.6, measured_temp_c: 45, source_type: 'IMPORTED' },
+        { pin_part_number: 'GO-1388-3131-E', duty_pct: 10, on_ms: 10, off_ms: 90, current_a: 17.4, measured_temp_c: 45, source_type: 'IMPORTED' },
+        { pin_part_number: 'GO-1388-3131-E', duty_pct: 13, on_ms: 13, off_ms: 87, current_a: 15.3, measured_temp_c: 45, source_type: 'IMPORTED' },
+        { pin_part_number: 'GO-1388-3131-E', duty_pct: 15, on_ms: 15, off_ms: 85, current_a: 14.2, measured_temp_c: 45, source_type: 'IMPORTED' },
+        { pin_part_number: 'GO-1388-3131-E', duty_pct: 18, on_ms: 18, off_ms: 82, current_a: 13, measured_temp_c: 45, source_type: 'IMPORTED' },
+        { pin_part_number: 'GO-1388-3131-E', duty_pct: 20, on_ms: 20, off_ms: 80, current_a: 12.3, measured_temp_c: 45, source_type: 'IMPORTED' },
+        { pin_part_number: 'GO-1388-3131-E', duty_pct: 25, on_ms: 25, off_ms: 75, current_a: 11, measured_temp_c: 45, source_type: 'IMPORTED' },
+        { pin_part_number: 'GO-1388-3131-E', duty_pct: 30, on_ms: 30, off_ms: 70, current_a: 10, measured_temp_c: 45, source_type: 'IMPORTED' },
+        { pin_part_number: 'GO-1388-3131-E', duty_pct: 35, on_ms: 35, off_ms: 65, current_a: 9.3, measured_temp_c: 45, source_type: 'IMPORTED' },
+        { pin_part_number: 'GO-1388-3131-E', duty_pct: 40, on_ms: 40, off_ms: 60, current_a: 8.7, measured_temp_c: 45, source_type: 'IMPORTED' },
+        { pin_part_number: 'GO-1388-3131-E', duty_pct: 50, on_ms: 50, off_ms: 50, current_a: 7.75, measured_temp_c: 45, source_type: 'IMPORTED' },
+        { pin_part_number: 'GO-1388-3131-E', duty_pct: 60, on_ms: 60, off_ms: 40, current_a: 7.1, measured_temp_c: 45, source_type: 'IMPORTED' },
+        { pin_part_number: 'GO-1388-3131-E', duty_pct: 70, on_ms: 70, off_ms: 30, current_a: 6.55, measured_temp_c: 45, source_type: 'IMPORTED' },
+        { pin_part_number: 'GO-1388-3131-E', duty_pct: 80, on_ms: 80, off_ms: 20, current_a: 6.1, measured_temp_c: 45, source_type: 'IMPORTED' },
+        { pin_part_number: 'GO-1388-3131-E', duty_pct: 90, on_ms: 90, off_ms: 10, current_a: 5.8, measured_temp_c: 45, source_type: 'IMPORTED' },
+        { pin_part_number: 'GO-1388-3131-E', duty_pct: 100, on_ms: 100, off_ms: 0, current_a: 5.48, measured_temp_c: 45, source_type: 'MEASURED' }
+      ]
+    };
+
+    let cccChart = null;
+    let calcChart = null;
+    let dashDistChart = null;
+    let dashFamilyChart = null;
+    let dashboardCollapsed = true;
+    let selectedCalcPin = 'AP-KI-3-0343-0808-SA-E';
+    let pendingTableEdits = {};
+
+    // =========================================================================
+    // 2. UI & FORMATTING HELPERS
+    // =========================================================================
+    function r1(v) { return Math.round(Number(v) * 10) / 10; }
+    function rI(v) { return Math.round(Number(v) * 100) / 100; }
+    function fmt1(v) { return (v == null || isNaN(v)) ? '—' : Number(v).toFixed(1); }
+    function fmtI(v) { return (v == null || isNaN(v)) ? '—' : Number(v).toFixed(2); }
+
+    function switchTab(tab) {
+      ['library', 'calculator', 'import'].forEach(t => {
+        const view = document.getElementById(`view-${t}`);
+        const btn = document.getElementById(`tab-${t}`);
+        if (view) {
+          if (t === tab) {
+            view.classList.remove('hidden');
+            if (t !== 'library') view.classList.add('flex');
+          } else {
+            view.classList.add('hidden');
+            view.classList.remove('flex');
+          }
+        }
+        if (btn) {
+          btn.className = t === tab
+            ? 'px-3 py-1.5 text-xs sm:text-sm font-semibold rounded-lg bg-white text-slate-900 shadow-sm transition'
+            : 'px-3 py-1.5 text-xs sm:text-sm font-medium rounded-lg text-slate-600 hover:text-slate-900 transition';
+        }
+      });
+      if (tab === 'calculator') runActualCaseCalc();
+      if (tab === 'library') renderAll();
+      if (tab === 'import') populateImportPinSelect();
+    }
+
+    function openModal(id) {
+      const m = document.getElementById(id);
+      if (m) { m.classList.remove('hidden'); m.classList.add('flex'); }
+    }
+
+    function closeModal(id) {
+      const m = document.getElementById(id);
+      if (m) { m.classList.add('hidden'); m.classList.remove('flex'); }
+    }
+
+    function showToast(msg, type = 'info') {
+      const container = document.getElementById('toast-container');
+      if (!container) return;
+      const styles = {
+        success: 'bg-emerald-600 text-white border-emerald-700',
+        error: 'bg-rose-600 text-white border-rose-700',
+        warn: 'bg-amber-500 text-white border-amber-600',
+        info: 'bg-slate-800 text-white border-slate-900'
+      };
+      const el = document.createElement('div');
+      el.className = `px-4 py-2.5 rounded-xl shadow-lg border text-xs font-medium ${styles[type] || styles.info} transition-all duration-300`;
+      el.textContent = msg;
+      container.appendChild(el);
+      setTimeout(() => {
+        el.style.opacity = '0';
+        setTimeout(() => el.remove(), 300);
+      }, 3200);
+    }
+
+    function copySchemaSql() {
+      const pre = document.getElementById('sql-schema');
+      if (!pre) return;
+      const ta = document.createElement('textarea');
+      ta.value = pre.textContent;
+      document.body.appendChild(ta);
+      ta.select();
+      document.execCommand('copy');
+      ta.remove();
+      showToast('SQL schema copied to clipboard.', 'success');
+    }
+
+    // =========================================================================
+    // 3. SUPABASE CONNECTION & SYNC
+    // =========================================================================
+    function updateSbStatusUI() {
+      const dot = document.getElementById('sb-dot');
+      const label = document.getElementById('sb-label');
+      if (!dot || !label) return;
+      if (state.connected) {
+        dot.className = 'w-2 h-2 rounded-full bg-emerald-500';
+        label.textContent = 'Live Database';
+      } else {
+        dot.className = 'w-2 h-2 rounded-full bg-amber-500';
+        label.textContent = 'Local Demo';
+      }
+    }
+
+    async function connectSupabase(silent = false) {
+      const urlInput = document.getElementById('sb-url');
+      const keyInput = document.getElementById('sb-key');
+      const url = (urlInput && urlInput.value.trim()) || SUPABASE_CONFIG.url.trim();
+      const key = (keyInput && keyInput.value.trim()) || SUPABASE_CONFIG.anonKey.trim();
+      if (!url || !key) {
+        if (!silent) showToast('Enter both Supabase URL and Anon Key.', 'warn');
+        return;
+      }
+      if (urlInput && !urlInput.value.trim()) urlInput.value = url;
+      if (keyInput && !keyInput.value.trim()) keyInput.value = key;
+      try {
+        state.supabase = window.supabase.createClient(url, key);
+        const { data: pinsData, error: pinsErr } = await state.supabase.from('ccc_pins').select('*');
+        if (pinsErr) throw pinsErr;
+        const { data: ptsData, error: ptsErr } = await state.supabase.from('ccc_points').select('*');
+        if (ptsErr) throw ptsErr;
+        state.connected = true;
+        if (pinsData && pinsData.length > 0) {
+          state.pins = pinsData;
+          state.points = ptsData || [];
+          state.selectedPin = pinKey(state.pins[0].part_number, state.pins[0].rev);
+        }
+        updateSbStatusUI();
+        closeModal('modal-supabase');
+        renderAll();
+        showToast(silent ? 'Auto-connected to live database.' : 'Connected to live database successfully.', 'success');
+      } catch (err) {
+        console.error(err);
+        updateSbStatusUI();
+        showToast('Connection failed: ' + (err.message || err), 'error');
+      }
+    }
+
+    function disconnectSupabase() {
+      state.connected = false;
+      state.supabase = null;
+      updateSbStatusUI();
+      closeModal('modal-supabase');
+      showToast('Switched to Local Demo Mode.', 'info');
+    }
+
+    async function syncPinToDb(pin) {
+      if (!state.connected || !state.supabase) return;
+      const { error } = await state.supabase.from('ccc_pins').upsert(pin, { onConflict: 'part_number,rev' });
+      if (error) showToast('Pin sync error: ' + error.message, 'error');
+    }
+
+    async function syncPointsToDb(pts) {
+      if (!state.connected || !state.supabase || !pts || pts.length === 0) return;
+      const { error } = await state.supabase.from('ccc_points').upsert(pts, { onConflict: 'pin_part_number,pin_rev,duty_pct' });
+      if (error) showToast('Points sync error: ' + error.message, 'error');
+    }
+
+    // =========================================================================
+    // 4. CORE LIBRARY LOGIC (Composite Key: Part Number + Revision)
+    // =========================================================================
+    function pinKey(pn, rev) {
+      return `${String(pn || '').trim()}::${String(rev ?? '0').trim() || '0'}`;
+    }
+
+    function parsePinKey(key) {
+      const s = String(key || '');
+      const idx = s.indexOf('::');
+      if (idx === -1) return { part_number: s, rev: null };
+      return { part_number: s.slice(0, idx), rev: s.slice(idx + 2) };
+    }
+
+    function getPin(keyOrPn) {
+      if (!keyOrPn) return undefined;
+      const { part_number, rev } = parsePinKey(keyOrPn);
+      if (rev !== null) {
+        return state.pins.find(p => p.part_number === part_number && String(p.rev ?? '0').trim() === rev);
+      }
+      return state.pins.find(p => p.part_number === part_number);
+    }
+
+    function getPinPoints(keyOrPn) {
+      const p = getPin(keyOrPn);
+      if (!p) return [];
+      const targetRev = String(p.rev ?? '0').trim();
+      return state.points
+        .filter(pt => {
+          if (pt.pin_part_number !== p.part_number) return false;
+          if (pt.pin_rev !== undefined && pt.pin_rev !== null) {
+            return String(pt.pin_rev).trim() === targetRev;
+          }
+          return true;
+        })
+        .sort((a, b) => Number(a.duty_pct) - Number(b.duty_pct));
+    }
+
+    function getI100(pn) {
+      const pts = getPinPoints(pn);
+      const exact = pts.find(p => Number(p.duty_pct) === 100);
+      if (exact) return Number(exact.current_a);
+      if (pts.length > 0) {
+        const maxPt = pts[pts.length - 1];
+        return Number(maxPt.current_a) * Math.sqrt(Number(maxPt.duty_pct) / 100);
+      }
+      return 0;
+    }
+
+    function getI1(pn) {
+      const pts = getPinPoints(pn);
+      const exact = pts.find(p => Math.abs(Number(p.duty_pct) - 1) < 0.05);
+      if (exact) return Number(exact.current_a);
+      const p = getPin(pn);
+      return p && p.peak_cap_a != null ? Number(p.peak_cap_a) : 0;
+    }
+
+    function renderAll() {
+      renderLibraryDashboard();
+      renderPinList();
+      renderPinDetail();
+      renderTable();
+      renderChart();
+      if (!document.getElementById('view-calculator').classList.contains('hidden')) {
+        runActualCaseCalc();
+      }
+    }
+
+    function toggleLibraryDashboard() {
+      dashboardCollapsed = !dashboardCollapsed;
+      const body = document.getElementById('library-dashboard-body');
+      const chev = document.getElementById('dash-chevron');
+      if (body) body.classList.toggle('hidden', dashboardCollapsed);
+      if (chev) chev.textContent = dashboardCollapsed ? 'Show ▼' : 'Hide ▲';
+    }
+
+    function renderLibraryDashboard() {
+      const totalPins = state.pins.length;
+      const famCounts = {};
+      state.pins.forEach(p => {
+        const fam = (p.name || 'Unassigned').trim() || 'Unassigned';
+        famCounts[fam] = (famCounts[fam] || 0) + 1;
+      });
+      const famEntries = Object.entries(famCounts).sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]));
+
+      const pillEl = document.getElementById('dash-summary-pill');
+      if (pillEl) pillEl.textContent = `${totalPins} pin${totalPins === 1 ? '' : 's'} • ${famEntries.length} famil${famEntries.length === 1 ? 'y' : 'ies'}`;
+      const tp = document.getElementById('dash-total-pins');
+      if (tp) tp.textContent = totalPins;
+      const tf = document.getElementById('dash-total-families');
+      if (tf) tf.textContent = famEntries.length;
+
+      const validI100s = state.pins.map(p => getI100(pinKey(p.part_number, p.rev))).filter(v => v > 0);
+      const avgI100 = validI100s.length > 0 ? validI100s.reduce((s, v) => s + v, 0) / validI100s.length : 0;
+      const avgEl = document.getElementById('dash-avg-i100');
+      if (avgEl) avgEl.textContent = avgI100 > 0 ? `${avgI100.toFixed(2)} A` : '—';
+
+      const palette = ['#2563eb', '#059669', '#d97706', '#7c3aed', '#e11d48', '#0891b2', '#65a30d', '#ea580c', '#4f46e5', '#db2777'];
+      const fb = document.getElementById('dash-family-breakdown');
+      if (fb) {
+        if (famEntries.length === 0) {
+          fb.innerHTML = `<div class="text-xs text-slate-400">No pins recorded yet.</div>`;
+        } else {
+          fb.innerHTML = famEntries.map(([fam, cnt], i) => {
+            const pct = totalPins > 0 ? Math.round((cnt / totalPins) * 100) : 0;
+            const color = palette[i % palette.length];
+            return `
+              <div class="flex items-center justify-between gap-2">
+                <div class="flex items-center gap-1.5 min-w-0">
+                  <span class="w-2.5 h-2.5 rounded-full shrink-0" style="background:${color}"></span>
+                  <span class="font-medium text-slate-700 truncate" title="${fam}">${fam}</span>
+                </div>
+                <span class="text-slate-500 tabular-nums shrink-0">${cnt} (${pct}%)</span>
+              </div>
+            `;
+          }).join('');
+        }
+      }
+
+      const famCanvas = document.getElementById('dash-family-chart');
+      if (famCanvas) {
+        const fCtx = famCanvas.getContext('2d');
+        if (dashFamilyChart) dashFamilyChart.destroy();
+        dashFamilyChart = new Chart(fCtx, {
+          type: 'doughnut',
+          data: {
+            labels: famEntries.map(e => e[0]),
+            datasets: [{
+              data: famEntries.map(e => e[1]),
+              backgroundColor: famEntries.map((_, i) => palette[i % palette.length]),
+              borderWidth: 1.5,
+              borderColor: '#ffffff'
+            }]
+          },
+          options: {
+            responsive: true,
+            maintainAspectRatio: false,
+            cutout: '62%',
+            plugins: {
+              legend: { display: false },
+              tooltip: {
+                callbacks: {
+                  label: ctx => `${ctx.label}: ${ctx.parsed} pin${ctx.parsed === 1 ? '' : 's'}`
+                }
+              }
+            }
+          }
+        });
+      }
+
+      const canvas = document.getElementById('dash-dist-chart');
+      if (!canvas) return;
+      const labels = ['<1A', '1–2A', '2–3A', '3–4A', '4–5A', '5–6A', '6–7A', '7–8A', '8–9A', '9–10A', '>10A'];
+      const bins = new Array(11).fill(0);
+      state.pins.forEach(p => {
+        const i100 = getI100(pinKey(p.part_number, p.rev));
+        if (!i100 || i100 <= 0) return;
+        if (i100 < 1) bins[0]++;
+        else if (i100 >= 10) bins[10]++;
+        else bins[Math.floor(i100)]++;
+      });
+
+      const ctx = canvas.getContext('2d');
+      if (dashDistChart) dashDistChart.destroy();
+      dashDistChart = new Chart(ctx, {
+        type: 'bar',
+        data: {
+          labels,
+          datasets: [{
+            label: 'Pin Count (100% DC)',
+            data: bins,
+            backgroundColor: '#3b82f6',
+            borderRadius: 6,
+            maxBarThickness: 28
+          }]
+        },
+        options: {
+          responsive: true,
+          maintainAspectRatio: false,
+          plugins: { legend: { display: false } },
+          scales: {
+            x: { grid: { display: false }, ticks: { font: { size: 10 } } },
+            y: { beginAtZero: true, ticks: { stepSize: 1, precision: 0, font: { size: 10 } } }
+          }
+        }
+      });
+    }
+
+    function renderPinList() {
+      const q = (document.getElementById('pin-search').value || '').toLowerCase();
+      const famSelect = document.getElementById('pin-family-filter');
+      if (famSelect) {
+        const currentFam = famSelect.value;
+        const families = [...new Set(state.pins.map(p => (p.name || '').trim()).filter(Boolean))].sort();
+        famSelect.innerHTML = `<option value="">All Pin Families</option>` +
+          families.map(f => `<option value="${f}">${f}</option>`).join('');
+        famSelect.value = families.includes(currentFam) ? currentFam : '';
+      }
+      const fam = famSelect ? famSelect.value : '';
+      const sortMode = (document.getElementById('pin-sort') && document.getElementById('pin-sort').value) || 'pn_asc';
+      const container = document.getElementById('pin-list');
+      const filtered = state.pins.filter(p => {
+        const matchText = p.part_number.toLowerCase().includes(q) ||
+          p.name.toLowerCase().includes(q) ||
+          (p.pin_name || '').toLowerCase().includes(q) ||
+          (p.material || '').toLowerCase().includes(q);
+        const matchFam = !fam || (p.name || '').trim() === fam;
+        return matchText && matchFam;
+      });
+      filtered.sort((a, b) => {
+        const ka = pinKey(a.part_number, a.rev);
+        const kb = pinKey(b.part_number, b.rev);
+        if (sortMode === 'pn_desc') return b.part_number.localeCompare(a.part_number);
+        if (sortMode === 'i100_desc') return getI100(kb) - getI100(ka);
+        if (sortMode === 'i100_asc') return getI100(ka) - getI100(kb);
+        if (sortMode === 'i1_desc') return getI1(kb) - getI1(ka);
+        if (sortMode === 'family_asc') return (a.name || '').localeCompare(b.name || '') || a.part_number.localeCompare(b.part_number);
+        return a.part_number.localeCompare(b.part_number);
+      });
+      if (filtered.length === 0) {
+        container.innerHTML = `<div class="text-xs text-slate-400 text-center py-6">No matching pins found.</div>`;
+        return;
+      }
+      container.innerHTML = filtered.map(p => {
+        const key = pinKey(p.part_number, p.rev);
+        const active = key === state.selectedPin || p.part_number === state.selectedPin;
+        const pts = getPinPoints(key);
+        const measCount = pts.filter(x => x.source_type === 'MEASURED' || x.source_type === 'IMPORTED').length;
+        const i100 = getI100(key);
+        return `
+          <button onclick="selectPin('${key}')" class="w-full text-left p-3 rounded-xl border transition ${active ? 'border-brand-500 bg-brand-50/70 shadow-sm' : 'border-slate-200 bg-white hover:bg-slate-50'}">
+            <div class="flex items-start justify-between gap-2">
+              <div class="font-bold text-xs text-slate-900 truncate">${p.part_number}</div>
+              <span class="text-[10px] font-semibold px-1.5 py-0.5 rounded bg-brand-50 text-brand-700 border border-brand-200 shrink-0">Rev ${p.rev || '0'}</span>
+            </div>
+            ${p.pin_name ? `<div class="text-[11px] font-medium text-slate-700 truncate mt-0.5">${p.pin_name}</div>` : ''}
+            <div class="flex items-center justify-between gap-2 mt-0.5">
+              <div class="text-[11px] text-slate-500 truncate">${p.name} • ${p.material}</div>
+              <span class="text-[10px] font-semibold text-slate-500 shrink-0">${i100 ? i100.toFixed(2) + 'A' : '—'}</span>
+            </div>
+            <div class="flex items-center gap-2 mt-1.5 text-[10px] text-slate-500">
+              <span>${measCount} actual</span>
+              <span>•</span>
+              <span>${pts.length - measCount} calc</span>
+            </div>
+          </button>
+        `;
+      }).join('');
+    }
+
+    function selectPin(pn) {
+      pendingTableEdits = {};
+      state.selectedPin = pn;
+      renderAll();
+    }
+
+    function renderPinDetail() {
+      const p = getPin(state.selectedPin);
+      const card = document.getElementById('pin-detail-card');
+      if (!p) {
+        card.innerHTML = `<div class="text-sm text-slate-500">Select a pin or add a new one.</div>`;
+        return;
+      }
+      const i100 = getI100(p.part_number);
+      const i1 = getI1(p.part_number);
+      card.innerHTML = `
+        <div class="flex flex-wrap items-start justify-between gap-4">
+          <div class="min-w-0">
+            <div class="flex flex-wrap items-center gap-2">
+              <h2 class="text-lg font-bold text-slate-900 tracking-tight">${p.part_number}</h2>
+              <span class="text-[11px] font-semibold px-2 py-0.5 rounded-full bg-brand-50 text-brand-700 border border-brand-200">Rev ${p.rev || '0'}</span>
+            </div>
+            ${p.pin_name ? `<p class="text-xs text-slate-800 mt-1 font-semibold">${p.pin_name}</p>` : ''}
+            <p class="text-xs text-slate-600 mt-0.5 font-medium">${p.name || '—'} <span class="text-slate-300 mx-1">•</span> ${p.material || '—'}</p>
+          </div>
+          <div class="flex items-center gap-2.5">
+            <div class="w-28 text-center px-3 py-2 rounded-xl bg-slate-50 border border-slate-200">
+              <div class="text-[10px] font-semibold text-slate-500 uppercase tracking-wide">100% DC</div>
+              <div class="text-sm font-bold text-slate-900 mt-0.5 tabular-nums">${i100 ? fmtI(i100) + ' A' : 'N/A'}</div>
+            </div>
+            <div class="w-28 text-center px-3 py-2 rounded-xl bg-slate-50 border border-slate-200">
+              <div class="text-[10px] font-semibold text-slate-500 uppercase tracking-wide">1% DC</div>
+              <div class="text-sm font-bold text-slate-900 mt-0.5 tabular-nums">${i1 ? fmtI(i1) + ' A' : 'N/A'}</div>
+            </div>
+          </div>
+        </div>
+        <div class="grid grid-cols-2 sm:grid-cols-4 gap-3 mt-4 pt-4 border-t border-slate-100 text-xs">
+          <div class="p-2.5 rounded-lg bg-slate-50/80 border border-slate-100">
+            <span class="text-slate-500 block text-[10px] font-medium uppercase tracking-wide">Total Test Time</span>
+            <span class="font-semibold text-slate-800 mt-0.5 block">${fmt1(p.ref_period_ms)} ms</span>
+          </div>
+          <div class="p-2.5 rounded-lg bg-slate-50/80 border border-slate-100">
+            <span class="text-slate-500 block text-[10px] font-medium uppercase tracking-wide">Ambient / ΔT Limit</span>
+            <span class="font-semibold text-slate-800 mt-0.5 block">${fmt1(p.ambient_c)}°C / +${fmt1(p.delta_t_target_c)}°C</span>
+          </div>
+          <div class="p-2.5 rounded-lg bg-slate-50/80 border border-slate-100 col-span-2">
+            <span class="text-slate-500 block text-[10px] font-medium uppercase tracking-wide">Notes</span>
+            <span class="font-medium text-slate-700 mt-0.5 block line-clamp-2">${p.notes || '—'}</span>
+          </div>
+        </div>
+        <div class="flex items-center justify-end gap-2 mt-4 pt-3 border-t border-slate-100">
+          <button onclick="openEditPinModal('${pinKey(p.part_number, p.rev)}')" class="px-3 py-2 text-xs font-semibold rounded-lg bg-white border border-slate-300 hover:bg-slate-100 text-slate-700 transition whitespace-nowrap">Edit Pin</button>
+          <button onclick="openDeletePinModal('${pinKey(p.part_number, p.rev)}')" class="px-3 py-2 text-xs font-semibold rounded-lg bg-rose-50 hover:bg-rose-100 text-rose-700 border border-rose-200 transition whitespace-nowrap">Delete Pin</button>
+        </div>
+      `;
+    }
+
+    function openEditPinModal(pnKey) {
+      const p = getPin(pnKey);
+      if (!p) return;
+      document.getElementById('pin-edit-original-pn').value = pinKey(p.part_number, p.rev);
+      document.getElementById('modal-pin-title').textContent = `Edit Pin — ${p.part_number} (Rev ${p.rev || '0'})`;
+      document.getElementById('pin-pn').value = p.part_number;
+      document.getElementById('pin-pin-name').value = p.pin_name || p.part_number;
+      populatePinFamilySelect(p.name || '');
+      setPinMaterialValue(p.material || 'BeCu');
+      document.getElementById('pin-rev').value = p.rev || '0';
+      const i100 = getI100(pinKey(p.part_number, p.rev));
+      document.getElementById('pin-i100').value = i100 > 0 ? rI(i100) : '';
+      document.getElementById('pin-cap').value = p.peak_cap_a != null ? p.peak_cap_a : '';
+      document.getElementById('pin-period').value = p.ref_period_ms ?? 100;
+      document.getElementById('pin-dt').value = p.delta_t_target_c ?? 20;
+      document.getElementById('pin-amb').value = p.ambient_c ?? 25;
+      document.getElementById('pin-notes').value = p.notes || '';
+      document.getElementById('wrap-pin-i100').classList.remove('hidden');
+      openModal('modal-pin');
+    }
+
+    function openDeletePinModal(pnKey) {
+      const p = getPin(pnKey);
+      if (!p) return;
+      document.getElementById('del-pin-pn').textContent = `${p.part_number} (Rev ${p.rev || '0'})`;
+      document.getElementById('del-pin-pn').dataset.key = pinKey(p.part_number, p.rev);
+      document.getElementById('del-pin-otp').value = '';
+      openModal('modal-delete-pin');
+    }
+
+    async function confirmDeletePin() {
+      const el = document.getElementById('del-pin-pn');
+      const key = el.dataset.key || el.textContent;
+      const p = getPin(key);
+      const otp = document.getElementById('del-pin-otp').value.trim();
+      if (otp !== '12247000') {
+        showToast('Invalid password. Pin was not deleted.', 'error');
+        return;
+      }
+      if (!p) return;
+      const targetRev = String(p.rev ?? '0').trim();
+      state.pins = state.pins.filter(x => !(x.part_number === p.part_number && String(x.rev ?? '0').trim() === targetRev));
+      state.points = state.points.filter(pt => !(pt.pin_part_number === p.part_number && (pt.pin_rev == null || String(pt.pin_rev).trim() === targetRev)));
+      if (state.connected) {
+        await state.supabase.from('ccc_pins').delete().eq('part_number', p.part_number).eq('rev', targetRev);
+      }
+      state.selectedPin = state.pins.length > 0 ? pinKey(state.pins[0].part_number, state.pins[0].rev) : '';
+      closeModal('modal-delete-pin');
+      renderAll();
+      showToast(`Deleted ${p.part_number} (Rev ${targetRev}).`, 'success');
+    }
+
+    async function savePinForm(e) {
+      e.preventDefault();
+      const origKey = document.getElementById('pin-edit-original-pn').value;
+      const pn = document.getElementById('pin-pn').value.trim();
+      const rev = document.getElementById('pin-rev').value.trim() || '0';
+      const newKey = pinKey(pn, rev);
+      const famSel = document.getElementById('pin-family-select').value;
+      const familyName = famSel === '__ADD_NEW__'
+        ? document.getElementById('pin-family-new').value.trim()
+        : famSel;
+      if (!familyName) {
+        showToast('Please select or enter a Pin Family.', 'warn');
+        return;
+      }
+      if ((!origKey || origKey !== newKey) && getPin(newKey)) {
+        showToast(`${pn} (Rev ${rev}) already exists. Use a different Revision to log a new version.`, 'warn');
+        return;
+      }
+      const pin = {
+        part_number: pn,
+        pin_name: document.getElementById('pin-pin-name').value.trim(),
+        name: familyName,
+        rev,
+        material: document.getElementById('pin-mat-select').value === '__ADD_NEW__'
+          ? (document.getElementById('pin-mat').value.trim() || 'BeCu')
+          : document.getElementById('pin-mat-select').value,
+        thickness_mm: 0.2,
+        x_mm: 0,
+        y_mm: 0,
+        kelvin_mode: 'force_sense',
+        ref_period_ms: parseFloat(document.getElementById('pin-period').value) || 100,
+        ambient_c: parseFloat(document.getElementById('pin-amb').value) || 25,
+        delta_t_target_c: parseFloat(document.getElementById('pin-dt').value) || 20,
+        peak_cap_a: document.getElementById('pin-cap').value.trim() !== '' ? parseFloat(document.getElementById('pin-cap').value) : null,
+        notes: document.getElementById('pin-notes').value.trim()
+      };
+
+      if (origKey && origKey !== newKey) {
+        const orig = parsePinKey(origKey);
+        state.pins = state.pins.filter(x => !(x.part_number === orig.part_number && String(x.rev ?? '0').trim() === (orig.rev ?? '0')));
+        state.points.forEach(pt => {
+          if (pt.pin_part_number === orig.part_number && (pt.pin_rev == null || String(pt.pin_rev).trim() === (orig.rev ?? '0'))) {
+            pt.pin_part_number = pn;
+            pt.pin_rev = rev;
+          }
+        });
+      }
+      const idx = state.pins.findIndex(x => pinKey(x.part_number, x.rev) === newKey);
+      if (idx >= 0) state.pins[idx] = pin;
+      else state.pins.push(pin);
+
+      await syncPinToDb(pin);
+
+      const i100Val = document.getElementById('pin-i100').value;
+      const capVal = document.getElementById('pin-cap').value.trim();
+      state.selectedPin = newKey;
+      const seedPts = [];
+      if (i100Val !== '' && parseFloat(i100Val) > 0) {
+        const newI100 = rI(parseFloat(i100Val));
+        const existing100 = state.points.find(x => x.pin_part_number === pn && String(x.pin_rev ?? rev) === rev && Number(x.duty_pct) === 100);
+        const pt100 = {
+          pin_part_number: pn,
+          pin_rev: rev,
+          duty_pct: 100,
+          on_ms: r1(pin.ref_period_ms),
+          off_ms: 0,
+          current_a: newI100,
+          measured_temp_c: r1(pin.ambient_c + pin.delta_t_target_c),
+          source_type: 'MEASURED'
+        };
+        if (existing100) {
+          Object.assign(existing100, pt100);
+          seedPts.push(existing100);
+        } else {
+          state.points.push(pt100);
+          seedPts.push(pt100);
+        }
+      }
+      if (capVal !== '' && parseFloat(capVal) > 0) {
+        const newI1 = rI(parseFloat(capVal));
+        const existing1 = state.points.find(x => x.pin_part_number === pn && String(x.pin_rev ?? rev) === rev && Math.abs(Number(x.duty_pct) - 1) < 0.05);
+        const on1 = r1((1 / 100) * pin.ref_period_ms);
+        const pt1 = {
+          pin_part_number: pn,
+          pin_rev: rev,
+          duty_pct: 1,
+          on_ms: on1,
+          off_ms: r1(pin.ref_period_ms - on1),
+          current_a: newI1,
+          measured_temp_c: r1(pin.ambient_c + pin.delta_t_target_c),
+          source_type: 'MEASURED'
+        };
+        if (existing1) {
+          Object.assign(existing1, pt1);
+          seedPts.push(existing1);
+        } else {
+          state.points.push(pt1);
+          seedPts.push(pt1);
+        }
+      }
+      if (seedPts.length > 0) {
+        await syncPointsToDb(seedPts);
+        if (!origKey) await autoFillGaps('sqrt');
+      }
+      closeModal('modal-pin');
+      renderAll();
+      showToast(`Saved ${pn} (Rev ${rev}).`, 'success');
+    }
+
+    function renderTable() {
+      const p = getPin(state.selectedPin);
+      const tbody = document.getElementById('ccc-tbody');
+      const dirtyBar = document.getElementById('table-dirty-bar');
+      if (!tbody) return;
+      if (!p) {
+        if (dirtyBar) dirtyBar.classList.add('hidden');
+        tbody.innerHTML = `<tr><td colspan="7" class="py-6 text-center text-slate-400">No pin selected. Add or import a contact pin to view data.</td></tr>`;
+        return;
+      }
+
+      const dirtyKeys = Object.keys(pendingTableEdits);
+      if (dirtyBar) {
+        dirtyBar.classList.toggle('hidden', dirtyKeys.length === 0);
+        const cntEl = document.getElementById('table-dirty-count');
+        if (cntEl) cntEl.textContent = dirtyKeys.length;
+      }
+
+      const basePts = getPinPoints(p.part_number);
+      const mergedPts = [...basePts];
+      dirtyKeys.forEach(k => {
+        const d = pendingTableEdits[k];
+        if (d._isNew && !basePts.some(bp => String(bp.duty_pct) === k)) {
+          mergedPts.push({
+            pin_part_number: p.part_number,
+            duty_pct: d.duty_pct,
+            on_ms: d.on_ms,
+            off_ms: d.off_ms,
+            current_a: d.current_a,
+            measured_temp_c: d.measured_temp_c,
+            source_type: d.source_type || 'MEASURED',
+            _draftKey: k
+          });
+        }
+      });
+      mergedPts.sort((a, b) => Number(a.duty_pct) - Number(b.duty_pct));
+
+      if (mergedPts.length === 0) {
+        tbody.innerHTML = `<tr><td colspan="7" class="py-6 text-center text-slate-400">No duty-cycle records yet. Log a 100% point above and click Auto-Fill Gaps!</td></tr>`;
+        return;
+      }
+
+      const validTemps = mergedPts
+        .map(r => r.measured_temp_c)
+        .filter(t => t != null && !isNaN(t))
+        .sort((a, b) => a - b);
+      const medTemp = validTemps.length > 0 ? validTemps[Math.floor(validTemps.length / 2)] : null;
+
+      const kVals = mergedPts
+        .filter(r => r.duty_pct > 0 && r.current_a > 0)
+        .map(r => r.current_a * Math.sqrt(r.duty_pct / 100))
+        .sort((a, b) => a - b);
+      const medK = kVals.length >= 2 ? kVals[Math.floor(kVals.length / 2)] : null;
+
+      const editedTag = `<div class="mt-0.5"><span class="px-1 py-0.5 rounded text-[8px] font-bold bg-amber-200 text-amber-900 tracking-wide">EDITED</span></div>`;
+      const newTag = `<div class="mt-0.5"><span class="px-1 py-0.5 rounded text-[8px] font-bold bg-indigo-100 text-indigo-700 border border-indigo-200 tracking-wide">NEW</span></div>`;
+
+      tbody.innerHTML = mergedPts.map((pt, idx) => {
+        const key = pt._draftKey || String(pt.duty_pct);
+        const draft = pendingTableEdits[key] || {};
+        const isDirty = !!pendingTableEdits[key];
+        const isDeleted = !!draft._deleted;
+        const editedFields = draft._editedFields || {};
+        const dispDuty = draft.duty_pct !== undefined ? draft.duty_pct : pt.duty_pct;
+        const dispCurr = draft.current_a !== undefined ? draft.current_a : pt.current_a;
+        const dispTemp = draft.measured_temp_c !== undefined ? draft.measured_temp_c : pt.measured_temp_c;
+        const dispSource = draft.source_type || pt.source_type;
+        const isCalc = dispSource.startsWith('CALC');
+        const badgeCls = dispSource === 'MEASURED' ? 'meas-badge' : (dispSource === 'IMPORTED' ? 'imp-badge' : 'calc-badge');
+        const rowBg = isDeleted
+          ? 'bg-rose-50/70 line-through opacity-70 ring-1 ring-inset ring-rose-300'
+          : (isDirty ? 'bg-amber-50/70 ring-1 ring-inset ring-amber-300' : (isCalc ? 'bg-amber-50/35' : ''));
+
+        let currWarn = '';
+        if (!isDeleted && medK != null && dispDuty > 0 && dispCurr > 0) {
+          const expectedI = medK / Math.sqrt(dispDuty / 100);
+          if (Math.abs(dispCurr - expectedI) / expectedI > 0.20) {
+            currWarn = `Expected ~${fmtI(expectedI)} A`;
+          }
+        }
+        if (!isDeleted && !currWarn && idx > 0) {
+          const prev = mergedPts[idx - 1];
+          if (dispDuty > prev.duty_pct && dispCurr > prev.current_a * 1.05 && prev.current_a > 0) {
+            currWarn = `Increased vs ${fmt1(prev.duty_pct)}%`;
+          }
+        }
+
+        let tempWarn = '';
+        if (!isDeleted && medTemp != null && dispTemp != null && !isNaN(dispTemp)) {
+          if (Math.abs(dispTemp - medTemp) > 2.0) {
+            tempWarn = `Median ${fmt1(medTemp)} °C`;
+          }
+        }
+
+        const currCls = currWarn
+          ? 'w-20 px-1.5 py-0.5 text-xs rounded border-2 border-amber-400 bg-amber-50 font-bold text-amber-900'
+          : `w-20 px-1.5 py-0.5 text-xs rounded border border-slate-200 bg-white font-bold ${isCalc ? 'text-amber-700 italic' : 'text-slate-900'}`;
+        const tempCls = tempWarn
+          ? 'w-20 px-1.5 py-0.5 text-xs rounded border-2 border-rose-400 bg-rose-50 font-bold text-rose-900'
+          : 'w-20 px-1.5 py-0.5 text-xs rounded border border-slate-200 bg-white text-slate-700';
+
+        return `
+          <tr class="${rowBg} hover:bg-slate-50/80 transition">
+            <td class="py-2 px-3 text-center">
+              <input type="number" step="0.1" min="0.1" max="100" value="${fmt1(dispDuty)}" onchange="editLibraryPoint('${key}', 'duty_pct', this.value)" class="w-16 px-1.5 py-0.5 text-xs text-center rounded border border-slate-200 bg-white font-semibold text-slate-900" ${isDeleted ? 'disabled' : ''}>
+              ${editedFields.duty_pct ? editedTag : (draft._isNew ? newTag : '')}
+            </td>
+            <td class="py-2 px-3 text-center text-slate-600 tabular-nums">${fmt1(draft.on_ms !== undefined ? draft.on_ms : pt.on_ms)}</td>
+            <td class="py-2 px-3 text-center text-slate-600 tabular-nums">${fmt1(draft.off_ms !== undefined ? draft.off_ms : pt.off_ms)}</td>
+            <td class="py-2 px-3 text-center">
+              <input type="number" step="0.01" value="${fmtI(dispCurr)}" onchange="editLibraryPoint('${key}', 'current_a', this.value)" class="${currCls} text-center" title="${currWarn}" ${isDeleted ? 'disabled' : ''}>
+              ${editedFields.current_a ? editedTag : (draft._isNew ? newTag : '')}
+              ${currWarn ? `<div class="text-[10px] text-amber-700 mt-0.5 leading-tight">⚠ ${currWarn}</div>` : ''}
+            </td>
+            <td class="py-2 px-3 text-center">
+              <input type="number" step="0.1" value="${dispTemp != null ? fmt1(dispTemp) : ''}" placeholder="—" onchange="editLibraryPoint('${key}', 'measured_temp_c', this.value)" class="${tempCls} text-center" title="${tempWarn}" ${isDeleted ? 'disabled' : ''}>
+              ${editedFields.measured_temp_c ? editedTag : (draft._isNew ? newTag : '')}
+              ${tempWarn ? `<div class="text-[10px] text-rose-700 mt-0.5 leading-tight">⚠ ${tempWarn}</div>` : ''}
+            </td>
+            <td class="py-2 px-3 text-center whitespace-nowrap">
+              <span class="px-2 py-0.5 rounded-full text-[10px] font-semibold ${badgeCls}">${dispSource}</span>
+              ${isDeleted ? `<span class="ml-1 px-1.5 py-0.5 rounded text-[9px] font-bold bg-rose-200 text-rose-900">DEL</span>` : ''}
+            </td>
+            <td class="py-2 px-3 text-center whitespace-nowrap">
+              <button type="button" onclick="calcLibraryPoint('${key}')" title="Calculate from 1/√D trend" aria-label="Calculate" class="inline-flex items-center justify-center p-1.5 rounded-lg text-indigo-600 hover:text-indigo-800 hover:bg-indigo-50 transition" ${isDeleted ? 'disabled' : ''}>${ICON_CALC}</button>
+              <button type="button" onclick="deletePoint('${key}')" title="${isDeleted ? 'Undo delete' : 'Delete row'}" aria-label="Delete" class="inline-flex items-center justify-center p-1.5 rounded-lg text-rose-500 hover:text-rose-700 hover:bg-rose-50 transition">${ICON_TRASH}</button>
+            </td>
+          </tr>
+        `;
+      }).join('');
+    }
+
+    function setChartXMode(mode) {
+      state.chartXMode = mode;
+      document.getElementById('xmode-duty').className = mode === 'duty' ? 'px-2.5 py-1 text-xs font-semibold rounded bg-white text-slate-900 shadow-sm' : 'px-2.5 py-1 text-xs font-medium rounded text-slate-600 hover:text-slate-900';
+      document.getElementById('xmode-ms').className = mode === 'ms' ? 'px-2.5 py-1 text-xs font-semibold rounded bg-white text-slate-900 shadow-sm' : 'px-2.5 py-1 text-xs font-medium rounded text-slate-600 hover:text-slate-900';
+      renderChart();
+    }
+
+    function renderChart() {
+      const p = getPin(state.selectedPin);
+      if (!p) {
+        if (cccChart) {
+          cccChart.destroy();
+          cccChart = null;
+        }
+        return;
+      }
+      const pts = getPinPoints(p.part_number);
+      const getX = pt => state.chartXMode === 'duty' ? Number(pt.duty_pct) : Number(pt.on_ms);
+
+      const actualData = pts
+        .map((x, idx) => ({ pt: x, idx }))
+        .filter(item => item.pt.source_type === 'MEASURED' || item.pt.source_type === 'IMPORTED')
+        .map(item => ({ x: getX(item.pt), y: Number(item.pt.current_a), idx: item.idx }));
+
+      const calcData = pts
+        .filter(x => x.source_type.startsWith('CALC'))
+        .map(x => ({ x: getX(x), y: Number(x.current_a) }));
+
+      const i100 = getI100(p.part_number);
+      const refLine = i100 > 0 ? DEFAULT_DUTIES.map(d => ({
+        x: state.chartXMode === 'duty' ? d : (d / 100) * p.ref_period_ms,
+        y: Number((i100 / Math.sqrt(d / 100)).toFixed(3))
+      })) : [];
+
+      const allY = [
+        ...actualData.map(pt => pt.y),
+        ...calcData.map(pt => pt.y),
+        ...refLine.map(pt => pt.y),
+        p.peak_cap_a ? Number(p.peak_cap_a) : 0
+      ];
+      const maxY = allY.length > 0 ? Math.max(...allY) : 0;
+
+      const ctx = document.getElementById('ccc-chart').getContext('2d');
+      if (cccChart) cccChart.destroy();
+      cccChart = new Chart(ctx, {
+        type: 'scatter',
+        data: {
+          datasets: [
+            {
+              label: 'Actual (Measured / Imported)',
+              data: actualData,
+              backgroundColor: '#059669',
+              borderColor: '#059669',
+              pointRadius: 2.5,
+              showLine: true,
+              borderWidth: 1.5,
+              segment: {
+                borderColor: ctx => {
+                  const p0 = ctx.p0.raw;
+                  const p1 = ctx.p1.raw;
+                  return (p0 && p1 && Math.abs(p1.idx - p0.idx) === 1) ? '#059669' : 'transparent';
+                }
+              }
+            },
+            {
+              label: 'Auto-Filled (Calculated)',
+              data: calcData,
+              backgroundColor: '#d97706',
+              borderColor: '#d97706',
+              pointRadius: 2.5,
+              pointStyle: 'triangle',
+              showLine: false
+            },
+            {
+              label: 'Theoretical 1/√D Baseline',
+              data: refLine,
+              borderColor: '#94a3b8',
+              borderDash: [4, 4],
+              borderWidth: 1,
+              pointRadius: 0,
+              showLine: true,
+              fill: false
+            }
+          ]
+        },
+        options: {
+          responsive: true,
+          maintainAspectRatio: false,
+          interaction: { mode: 'nearest', intersect: false },
+          scales: {
+            x: {
+              type: 'linear',
+              title: { display: true, text: state.chartXMode === 'duty' ? 'Duty Cycle (%)' : `ON Time (ms @ ${p.ref_period_ms}ms period)`, font: { size: 11, weight: '600' } },
+              min: 0
+            },
+            y: {
+              title: { display: true, text: 'Current (A)', font: { size: 11, weight: '600' } },
+              beginAtZero: true,
+              suggestedMax: maxY > 0 ? Math.ceil(maxY * 1.1) : undefined
+            }
+          },
+          plugins: {
+            legend: { position: 'top', labels: { boxWidth: 12, font: { size: 11 } } },
+            tooltip: {
+              callbacks: {
+                label: ctx => `${ctx.dataset.label}: ${ctx.parsed.y.toFixed(2)} A @ ${ctx.parsed.x}${state.chartXMode === 'duty' ? '%' : ' ms'}`
+              }
+            }
+          }
+        }
+      });
+    }
+
+    // =========================================================================
+    // 5. MANUAL LOG, INLINE EDIT, STAGED SAVE/DISCARD, AUTO FILL GAP & EXPORT
+    // =========================================================================
+    async function addManualPoint(e) {
+      e.preventDefault();
+      const p = getPin(state.selectedPin);
+      if (!p) return;
+      const duty = parseFloat(document.getElementById('log-duty').value);
+      const currRaw = document.getElementById('log-curr').value;
+      const tempVal = document.getElementById('log-temp').value;
+      let temp = tempVal !== '' ? parseFloat(tempVal) : null;
+      if (temp == null || isNaN(temp)) {
+        const existingTemps = getPinPoints(p.part_number)
+          .map(r => r.measured_temp_c)
+          .filter(t => t != null && !isNaN(t))
+          .sort((a, b) => a - b);
+        if (existingTemps.length > 0) {
+          temp = existingTemps[Math.floor(existingTemps.length / 2)];
+        } else {
+          temp = (parseFloat(p.ambient_c) || 25) + (parseFloat(p.delta_t_target_c) || 20);
+        }
+      }
+
+      let curr = currRaw !== '' ? parseFloat(currRaw) : NaN;
+      let sourceType = 'MEASURED';
+      if (isNaN(curr) || curr <= 0) {
+        const i100 = getI100(p.part_number);
+        if (i100 <= 0) {
+          showToast('Enter Current (A) for the first point before auto-calculating.', 'warn');
+          return;
+        }
+        curr = rI(i100 / Math.sqrt(duty / 100));
+        sourceType = 'CALC_SQRT';
+      }
+
+      const onMs = r1((duty / 100) * p.ref_period_ms);
+      const offMs = r1(p.ref_period_ms - onMs);
+      const key = String(r1(duty));
+      const existing = state.points.find(x => x.pin_part_number === p.part_number && Number(x.duty_pct) === Number(r1(duty)));
+
+      pendingTableEdits[key] = {
+        duty_pct: r1(duty),
+        on_ms: onMs,
+        off_ms: offMs,
+        current_a: rI(curr),
+        measured_temp_c: temp != null ? r1(temp) : null,
+        source_type: sourceType,
+        _isNew: !existing,
+        _editedFields: {}
+      };
+
+      document.getElementById('log-duty').value = '';
+      document.getElementById('log-curr').value = '';
+      document.getElementById('log-temp').value = '';
+      renderTable();
+      showToast(`Staged ${fmtI(curr)} A @ ${fmt1(duty)}% (${sourceType}). Click Save Changes to commit.`, 'info');
+    }
+
+    async function editLibraryPoint(duty, field, value) {
+      const p = getPin(state.selectedPin);
+      if (!p) return;
+      const pn = p.part_number;
+      const key = String(duty);
+      const pt = state.points.find(x => x.pin_part_number === pn && Number(x.duty_pct) === Number(duty));
+      if (!pt && !pendingTableEdits[key]) return;
+
+      if (!pendingTableEdits[key]) pendingTableEdits[key] = {};
+      if (!pendingTableEdits[key]._editedFields) pendingTableEdits[key]._editedFields = {};
+
+      if (field === 'measured_temp_c' && value === '') {
+        pendingTableEdits[key].measured_temp_c = null;
+        pendingTableEdits[key]._editedFields.measured_temp_c = true;
+      } else {
+        const num = parseFloat(value);
+        if (isNaN(num)) return;
+        if (field === 'duty_pct') {
+          pendingTableEdits[key].duty_pct = Math.min(100, Math.max(0.1, r1(num)));
+          pendingTableEdits[key]._editedFields.duty_pct = true;
+        } else if (field === 'current_a') {
+          pendingTableEdits[key].current_a = rI(num);
+          pendingTableEdits[key].source_type = 'MEASURED';
+          pendingTableEdits[key]._editedFields.current_a = true;
+        } else if (field === 'measured_temp_c') {
+          pendingTableEdits[key].measured_temp_c = r1(num);
+          pendingTableEdits[key]._editedFields.measured_temp_c = true;
+        }
+      }
+      renderTable();
+    }
+
+    async function saveTableEdits() {
+      const p = getPin(state.selectedPin);
+      if (!p) return;
+      const pn = p.part_number;
+      const rev = String(p.rev ?? '0').trim();
+      const keys = Object.keys(pendingTableEdits);
+      if (keys.length === 0) return;
+
+      const updated = [];
+      const deletedDuties = [];
+      const refPeriod = parseFloat(p.ref_period_ms) || 100;
+
+      keys.forEach(k => {
+        const draft = pendingTableEdits[k];
+        if (draft._deleted) {
+          const dutyNum = Number(k);
+          state.points = state.points.filter(x => !(x.pin_part_number === pn && (x.pin_rev == null || String(x.pin_rev).trim() === rev) && Number(x.duty_pct) === dutyNum));
+          deletedDuties.push(dutyNum);
+          return;
+        }
+        let pt = state.points.find(x => x.pin_part_number === pn && (x.pin_rev == null || String(x.pin_rev).trim() === rev) && String(x.duty_pct) === k);
+        if (!pt && draft._isNew) {
+          pt = {
+            pin_part_number: pn,
+            pin_rev: rev,
+            duty_pct: draft.duty_pct,
+            on_ms: draft.on_ms ?? r1((draft.duty_pct / 100) * refPeriod),
+            off_ms: draft.off_ms ?? r1(refPeriod - (draft.duty_pct / 100) * refPeriod),
+            current_a: draft.current_a,
+            measured_temp_c: draft.measured_temp_c ?? null,
+            source_type: draft.source_type || 'MEASURED'
+          };
+          state.points.push(pt);
+          updated.push(pt);
+          return;
+        }
+        if (!pt) return;
+        if (draft.duty_pct !== undefined) {
+          pt.duty_pct = draft.duty_pct;
+          pt.on_ms = r1((draft.duty_pct / 100) * refPeriod);
+          pt.off_ms = r1(refPeriod - pt.on_ms);
+        }
+        if (draft.current_a !== undefined) pt.current_a = draft.current_a;
+        if (draft.source_type) pt.source_type = draft.source_type;
+        if (draft.measured_temp_c !== undefined) pt.measured_temp_c = draft.measured_temp_c;
+        updated.push(pt);
+      });
+
+      pendingTableEdits = {};
+      if (state.connected) {
+        for (const d of deletedDuties) {
+          await state.supabase.from('ccc_points').delete().eq('pin_part_number', pn).eq('pin_rev', rev).eq('duty_pct', d);
+        }
+      }
+      await syncPointsToDb(updated);
+      renderAll();
+      showToast(`Saved ${updated.length + deletedDuties.length} change(s).`, 'success');
+    }
+
+    function discardTableEdits() {
+      pendingTableEdits = {};
+      renderTable();
+      showToast('Discarded unsaved table edits.', 'info');
+    }
+
+    async function deletePoint(duty) {
+      const key = String(duty);
+      if (pendingTableEdits[key] && pendingTableEdits[key]._isNew) {
+        delete pendingTableEdits[key];
+      } else if (pendingTableEdits[key] && pendingTableEdits[key]._deleted) {
+        delete pendingTableEdits[key]._deleted;
+        if (Object.keys(pendingTableEdits[key]).length === 0) delete pendingTableEdits[key];
+      } else {
+        if (!pendingTableEdits[key]) pendingTableEdits[key] = {};
+        pendingTableEdits[key]._deleted = true;
+      }
+      renderTable();
+    }
+
+    async function calcLibraryPoint(duty) {
+      const p = getPin(state.selectedPin);
+      if (!p) return;
+      const pn = p.part_number;
+      const key = String(duty);
+      const pt = state.points.find(x => x.pin_part_number === pn && Number(x.duty_pct) === Number(duty));
+      const existingDraft = pendingTableEdits[key];
+      if (!pt && !existingDraft) return;
+
+      const others = getPinPoints(pn).filter(r => r !== pt && r.duty_pct > 0 && r.current_a > 0);
+      const kVals = others.map(r => r.current_a * Math.sqrt(r.duty_pct / 100)).sort((a, b) => a - b);
+      if (kVals.length === 0) {
+        showToast('Need at least one other valid point to calculate.', 'warn');
+        return;
+      }
+      const medK = kVals[Math.floor(kVals.length / 2)];
+      if (!pendingTableEdits[key]) pendingTableEdits[key] = {};
+      if (!pendingTableEdits[key]._editedFields) pendingTableEdits[key]._editedFields = {};
+
+      const activeDuty = pendingTableEdits[key].duty_pct !== undefined ? pendingTableEdits[key].duty_pct : (pt ? pt.duty_pct : duty);
+      const calcCurr = rI(medK / Math.sqrt(activeDuty / 100));
+      pendingTableEdits[key].current_a = calcCurr;
+      pendingTableEdits[key].source_type = 'CALC_SQRT';
+      pendingTableEdits[key]._editedFields.current_a = true;
+
+      const activeTemp = pendingTableEdits[key].measured_temp_c !== undefined ? pendingTableEdits[key].measured_temp_c : (pt ? pt.measured_temp_c : null);
+      if (activeTemp == null || isNaN(activeTemp)) {
+        const temps = others.map(r => r.measured_temp_c).filter(t => t != null && !isNaN(t)).sort((a, b) => a - b);
+        pendingTableEdits[key].measured_temp_c = temps.length > 0 ? temps[Math.floor(temps.length / 2)] : r1((parseFloat(p.ambient_c) || 25) + (parseFloat(p.delta_t_target_c) || 20));
+        pendingTableEdits[key]._editedFields.measured_temp_c = true;
+      }
+
+      renderTable();
+      showToast(`Calculated ${fmt1(activeDuty)}% → ${fmtI(calcCurr)} A (CALC_SQRT, unsaved).`, 'info');
+    }
+
+    async function autoFillGaps(method) {
+      const p = getPin(state.selectedPin);
+      if (!p) return;
+      const pts = getPinPoints(p.part_number);
+      const actuals = pts.filter(x => x.source_type === 'MEASURED' || x.source_type === 'IMPORTED');
+      if (actuals.length === 0) {
+        showToast('Log at least one measured point first.', 'warn');
+        return;
+      }
+
+      let A = 0, B = 0.5, tag = 'CALC_SQRT';
+      if (method === 'fit' && actuals.length >= 2) {
+        const n = actuals.length;
+        const sumX = actuals.reduce((s, r) => s + Math.log(r.duty_pct), 0);
+        const sumY = actuals.reduce((s, r) => s + Math.log(r.current_a), 0);
+        const sumXY = actuals.reduce((s, r) => s + Math.log(r.duty_pct) * Math.log(r.current_a), 0);
+        const sumX2 = actuals.reduce((s, r) => s + Math.pow(Math.log(r.duty_pct), 2), 0);
+        const denom = (n * sumX2 - sumX * sumX);
+        if (Math.abs(denom) > 1e-9) {
+          const slope = (n * sumXY - sumX * sumY) / denom;
+          const intercept = (sumY - slope * sumX) / n;
+          A = Math.exp(intercept);
+          B = -slope;
+          tag = 'CALC_FIT';
+        }
+      }
+
+      if (A <= 0) {
+        const i100 = getI100(p.part_number);
+        if (i100 <= 0) {
+          showToast('Need a valid 100% DC or measured point first.', 'warn');
+          return;
+        }
+        A = i100 * Math.pow(100, 0.5);
+        B = 0.5;
+        tag = 'CALC_SQRT';
+      }
+
+      let added = 0;
+      const refPeriod = parseFloat(p.ref_period_ms) || 100;
+      const defaultTemp = r1((parseFloat(p.ambient_c) || 25) + (parseFloat(p.delta_t_target_c) || 20));
+      DEFAULT_DUTIES.forEach(d => {
+        const existing = state.points.find(x => x.pin_part_number === p.part_number && Number(x.duty_pct) === Number(d));
+        if (existing && (existing.source_type === 'MEASURED' || existing.source_type === 'IMPORTED')) {
+          return;
+        }
+        const curr = rI(A * Math.pow(d, -B));
+        const onMs = r1((d / 100) * refPeriod);
+        const offMs = r1(refPeriod - onMs);
+        const key = String(r1(d));
+        pendingTableEdits[key] = {
+          duty_pct: r1(d),
+          on_ms: onMs,
+          off_ms: offMs,
+          current_a: curr,
+          measured_temp_c: defaultTemp,
+          source_type: tag,
+          _isNew: !existing,
+          _editedFields: { duty_pct: true, current_a: true }
+        };
+        added++;
+      });
+
+      if (added === 0) {
+        showToast('No missing duty-cycle points to fill.', 'info');
+        return;
+      }
+      renderTable();
+      showToast(`Staged ${added} missing point(s) (${tag}). Click Save Changes to commit.`, 'info');
+    }
+
+    function populatePinFamilySelect(selectedFamily) {
+      const sel = document.getElementById('pin-family-select');
+      const newInp = document.getElementById('pin-family-new');
+      if (!sel) return;
+      const families = [...new Set(state.pins.map(p => (p.name || '').trim()).filter(Boolean))].sort();
+      sel.innerHTML = families.map(f => `<option value="${f}">${f}</option>`).join('') +
+        `<option value="__ADD_NEW__">+ Add New Family...</option>`;
+      if (selectedFamily && families.includes(selectedFamily)) {
+        sel.value = selectedFamily;
+        newInp.classList.add('hidden');
+        newInp.value = '';
+      } else if (families.length > 0 && !selectedFamily) {
+        sel.value = families[0];
+        newInp.classList.add('hidden');
+        newInp.value = '';
+      } else {
+        sel.value = '__ADD_NEW__';
+        newInp.classList.remove('hidden');
+        newInp.value = selectedFamily || '';
+      }
+    }
+
+    function onPinFamilySelectChange() {
+      const sel = document.getElementById('pin-family-select');
+      const newInp = document.getElementById('pin-family-new');
+      if (!sel || !newInp) return;
+      const isNew = sel.value === '__ADD_NEW__';
+      newInp.classList.toggle('hidden', !isNew);
+      if (isNew) newInp.focus();
+    }
+
+    function onPinMaterialSelectChange() {
+      const sel = document.getElementById('pin-mat-select');
+      const newInp = document.getElementById('pin-mat');
+      if (!sel || !newInp) return;
+      const isNew = sel.value === '__ADD_NEW__';
+      newInp.classList.toggle('hidden', !isNew);
+      if (isNew) newInp.focus();
+    }
+
+    function setPinMaterialValue(val) {
+      const sel = document.getElementById('pin-mat-select');
+      const newInp = document.getElementById('pin-mat');
+      if (!sel || !newInp) return;
+      const v = String(val || 'BeCu').trim();
+      if (v === 'BeCu' || v === 'BeNi') {
+        sel.value = v;
+        newInp.classList.add('hidden');
+        newInp.value = '';
+      } else {
+        sel.value = '__ADD_NEW__';
+        newInp.classList.remove('hidden');
+        newInp.value = v;
+      }
+    }
+
+    function openAddPinModal() {
+      document.getElementById('form-pin').reset();
+      document.getElementById('pin-edit-original-pn').value = '';
+      document.getElementById('modal-pin-title').textContent = 'Add New Contact Pin';
+      document.getElementById('wrap-pin-i100').classList.remove('hidden');
+      populatePinFamilySelect('');
+      setPinMaterialValue('BeCu');
+      openModal('modal-pin');
+    }
+
+    function exportCurrentPinCsv() {
+      const p = getPin(state.selectedPin);
+      if (!p) return;
+      const pts = getPinPoints(p.part_number);
+      const header = ['PartNumber', 'Duty_Pct', 'ON_ms', 'OFF_ms', 'Current_A', 'Temp_C', 'Source'];
+      const rows = pts.map(r => [r.pin_part_number, r.duty_pct, r.on_ms, r.off_ms, r.current_a, r.measured_temp_c ?? '', r.source_type]);
+      const csv = [header.join(','), ...rows.map(r => r.join(','))].join('\n');
+      const blob = new Blob([csv], { type: 'text/csv' });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = `${p.part_number}_CCC.csv`;
+      a.click();
+      URL.revokeObjectURL(url);
+    }
+
+    // =========================================================================
+    // 6. ACTUAL-CASE CALCULATOR & PIN RECOMMENDER
+    // =========================================================================
+    function toMs(val, unit) {
+      const v = parseFloat(val) || 0;
+      if (unit === 'us') return v / 1000;
+      if (unit === 's') return v * 1000;
+      return v;
+    }
+
+    function fmtTimeAuto(ms) {
+      if (!isFinite(ms)) return '—';
+      if (ms > 0 && ms < 1) return `${(ms * 1000).toFixed(1)} µs`;
+      if (ms >= 1000) return `${(ms / 1000).toFixed(2)} s`;
+      return `${ms.toFixed(1)} ms`;
+    }
+
+    function onCalcModeChange() {
+      const mode = document.getElementById('calc-mode').value;
+      document.getElementById('wrap-calc-on').classList.toggle('hidden', mode === 'i_only');
+      document.getElementById('wrap-calc-off').classList.toggle('hidden', mode !== 'on_off');
+      document.getElementById('res-waveform-info').classList.toggle('hidden', mode !== 'on_off');
+      runActualCaseCalc();
+    }
+
+    function selectCalcPin(pn) {
+      selectedCalcPin = pn;
+      runActualCaseCalc();
+    }
+
+    function renderCalcChart(pinObj, ctxData) {
+      const badge = document.getElementById('calc-selected-badge');
+      const subtitle = document.getElementById('calc-chart-subtitle');
+      const canvas = document.getElementById('calc-ccc-chart');
+      if (!pinObj || !canvas) return;
+
+      badge.textContent = pinObj.part_number;
+      subtitle.innerHTML = `<strong class="text-slate-800">${pinObj.pin_name || pinObj.part_number}</strong> <span class="text-slate-300 mx-1">•</span> ${pinObj.name} <span class="text-slate-300 mx-1">•</span> ${pinObj.material} <span class="text-slate-300 mx-1">•</span> Total Test Time ${fmt1(pinObj.ref_period_ms)} ms`;
+
+      const pts = getPinPoints(pinObj.part_number);
+      const actualData = pts
+        .filter(x => x.source_type === 'MEASURED' || x.source_type === 'IMPORTED')
+        .map(x => ({ x: Number(x.duty_pct), y: Number(x.current_a) }));
+
+      const i100 = getI100(pinObj.part_number);
+      const refLine = i100 > 0 ? DEFAULT_DUTIES.map(d => ({
+        x: d,
+        y: Number((i100 / Math.sqrt(d / 100)).toFixed(3))
+      })) : [];
+
+      const peakCap = parseFloat(pinObj.peak_cap_a) || 0;
+      const capLine = peakCap > 0 ? [{ x: 0, y: peakCap }, { x: 100, y: peakCap }] : [];
+
+      const targetDuty = ctxData.mode === 'on_off'
+        ? ctxData.actualDutyPct
+        : (ctxData.row ? Math.max(0.1, ctxData.row.maxDutyPct) : 100);
+      const idealDuty = ctxData.mode === 'on_off'
+        ? ctxData.actualDutyPct
+        : (i100 > 0 && ctxData.iNom > 0 ? Math.min(100, 100 * Math.pow(i100 / ctxData.iNom, 2)) : 100);
+
+      const deratedPt = [{ x: Number(targetDuty.toFixed(2)), y: Number(ctxData.iEff.toFixed(2)) }];
+      const idealPt = [{ x: Number(idealDuty.toFixed(2)), y: Number(ctxData.iNom.toFixed(2)) }];
+
+      const ctx = canvas.getContext('2d');
+      if (calcChart) calcChart.destroy();
+      calcChart = new Chart(ctx, {
+        type: 'scatter',
+        data: {
+          datasets: [
+            {
+              label: 'Pin Actual Data',
+              data: actualData,
+              backgroundColor: '#059669',
+              borderColor: '#059669',
+              pointRadius: 2.5,
+              showLine: true,
+              borderWidth: 1.5
+            },
+            {
+              label: '1/√D Baseline',
+              data: refLine,
+              borderColor: '#94a3b8',
+              borderDash: [4, 4],
+              borderWidth: 1,
+              pointRadius: 0,
+              showLine: true,
+              fill: false
+            },
+            {
+              label: 'Peak Current Cap (1% DC)',
+              data: capLine,
+              borderColor: '#e11d48',
+              borderDash: [3, 3],
+              borderWidth: 1,
+              pointRadius: 0,
+              showLine: true,
+              fill: false
+            },
+            {
+              label: 'Derated Target (I_eff)',
+              data: deratedPt,
+              backgroundColor: '#dc2626',
+              borderColor: '#991b1b',
+              pointRadius: 5,
+              pointStyle: 'rectRot'
+            },
+            {
+              label: 'Ideal (Sharing=1.0, Array=1.0)',
+              data: idealPt,
+              backgroundColor: '#7c3aed',
+              borderColor: '#5b21b6',
+              pointRadius: 5,
+              pointStyle: 'circle'
+            }
+          ]
+        },
+        options: {
+          responsive: true,
+          maintainAspectRatio: false,
+          interaction: { mode: 'nearest', intersect: false },
+          scales: {
+            x: { type: 'linear', title: { display: true, text: 'Duty Cycle (%)', font: { size: 11, weight: '600' } }, min: 0, max: 100 },
+            y: { title: { display: true, text: 'Current per Pin (A)', font: { size: 11, weight: '600' } }, beginAtZero: true }
+          },
+          plugins: {
+            legend: { position: 'top', labels: { boxWidth: 11, font: { size: 10 } } },
+            tooltip: {
+              callbacks: {
+                label: c => `${c.dataset.label}: ${c.parsed.y.toFixed(2)} A @ ${c.parsed.x.toFixed(1)}%`
+              }
+            }
+          }
+        }
+      });
+    }
+
+    function runActualCaseCalc() {
+      const mode = document.getElementById('calc-mode').value;
+      const totalI = Math.max(0, parseFloat(document.getElementById('calc-total-i').value) || 0);
+      const onMs = Math.max(0.0001, toMs(document.getElementById('calc-on-val').value, document.getElementById('calc-on-unit').value));
+      const offMs = Math.max(0, toMs(document.getElementById('calc-off-val').value, document.getElementById('calc-off-unit').value));
+      const nPins = Math.max(1, parseInt(document.getElementById('calc-pins').value, 10) || 1);
+      const shareFactor = Math.min(1, Math.max(0.1, parseFloat(document.getElementById('calc-share').value) || 0.85));
+      const arrayFactor = Math.min(1, Math.max(0.1, parseFloat(document.getElementById('calc-array').value) || 0.90));
+
+      const iNom = totalI / nPins;
+      const iEff = iNom / (shareFactor * arrayFactor);
+      const actualPeriodMs = onMs + offMs;
+      const actualDutyPct = actualPeriodMs > 0 ? (onMs / actualPeriodMs) * 100 : 100;
+
+      document.getElementById('res-i-nom').textContent = `${fmtI(iNom)} A/pin`;
+      document.getElementById('res-i-eff').textContent = `${fmtI(iEff)} A/pin`;
+      if (mode === 'on_off') {
+        document.getElementById('res-duty-actual').textContent = `${fmt1(actualDutyPct)}% (${fmtTimeAuto(actualPeriodMs)})`;
+      }
+
+      const tbody = document.getElementById('calc-results-body');
+      if (!tbody) return;
+
+      if (state.pins.length === 0) {
+        selectedCalcPin = '';
+        if (calcChart) {
+          calcChart.destroy();
+          calcChart = null;
+        }
+        const badge = document.getElementById('calc-selected-badge');
+        const subtitle = document.getElementById('calc-chart-subtitle');
+        if (badge) badge.textContent = '';
+        if (subtitle) subtitle.textContent = 'No pins in library. Add or import a contact pin to view its CCC curve.';
+        tbody.innerHTML = `<tr><td colspan="7" class="py-6 text-center text-slate-400">No pins available in the Pin Library.</td></tr>`;
+        return;
+      }
+
+      const rows = state.pins.map(p => {
+        const i100 = getI100(p.part_number);
+        const effI100 = i100;
+        const peakCap = parseFloat(p.peak_cap_a) || 0;
+
+        let maxDutyPct = 0;
+        let minPeriodMs = Infinity;
+        let minOffMs = Infinity;
+        let status = 'NO DATA';
+        let badgeCls = 'bg-slate-100 text-slate-600 border-slate-200';
+        let rank = 4;
+
+        if (effI100 > 0 && iEff > 0) {
+          maxDutyPct = Math.min(100, 100 * Math.pow(effI100 / iEff, 2));
+          if (mode === 'i_only') {
+            if (peakCap > 0 && iEff > peakCap) {
+              status = 'OVER PEAK';
+              badgeCls = 'bg-rose-50 text-rose-700 border-rose-200';
+              rank = 3;
+            } else if (iEff <= effI100) {
+              status = 'SUITABLE (DC)';
+              badgeCls = 'bg-emerald-50 text-emerald-700 border-emerald-200';
+              rank = 1;
+            } else {
+              status = 'PULSE REQ';
+              badgeCls = 'bg-amber-50 text-amber-800 border-amber-200';
+              rank = 2;
+            }
+          } else {
+            if (maxDutyPct > 0) {
+              minPeriodMs = onMs / (maxDutyPct / 100);
+              minOffMs = Math.max(0, minPeriodMs - onMs);
+            }
+            if (peakCap > 0 && iEff > peakCap) {
+              status = 'OVER PEAK';
+              badgeCls = 'bg-rose-50 text-rose-700 border-rose-200';
+              rank = 3;
+            } else if (mode === 'on_off' && actualDutyPct > maxDutyPct) {
+              status = 'OVER DUTY';
+              badgeCls = 'bg-rose-50 text-rose-700 border-rose-200';
+              rank = 3;
+            } else if (minPeriodMs > (parseFloat(p.ref_period_ms) || 100) || (mode === 'on_off' && actualPeriodMs > (parseFloat(p.ref_period_ms) || 100))) {
+              status = 'LONG PERIOD';
+              badgeCls = 'bg-amber-50 text-amber-800 border-amber-200';
+              rank = 2;
+            } else {
+              status = 'SUITABLE';
+              badgeCls = 'bg-emerald-50 text-emerald-700 border-emerald-200';
+              rank = 1;
+            }
+          }
+        }
+
+        return { p, i100, peakCap, maxDutyPct, minPeriodMs, minOffMs, status, badgeCls, rank };
+      });
+
+      rows.sort((a, b) => a.rank - b.rank || b.maxDutyPct - a.maxDutyPct);
+
+      if (!rows.some(r => r.p.part_number === selectedCalcPin) && rows.length > 0) {
+        selectedCalcPin = rows[0].p.part_number;
+      }
+
+      tbody.innerHTML = rows.map(r => {
+        const isGood = r.rank === 1;
+        const isSelected = r.p.part_number === selectedCalcPin;
+        return `
+          <tr onclick="selectCalcPin('${r.p.part_number}')" class="cursor-pointer ${isSelected ? 'ring-2 ring-inset ring-brand-500 bg-brand-50/40' : (isGood ? 'bg-emerald-50/40' : '')} hover:bg-slate-50 transition">
+            <td class="py-2.5 px-3">
+              <div class="font-bold text-slate-900 whitespace-nowrap">${r.p.part_number}</div>
+              ${r.p.pin_name ? `<div class="text-[11px] font-medium text-slate-700 whitespace-nowrap">${r.p.pin_name}</div>` : ''}
+              <div class="text-[10px] text-slate-500 whitespace-nowrap">${r.p.name} • ${r.p.material}</div>
+            </td>
+            <td class="py-2.5 px-2.5 font-medium text-slate-700 text-right tabular-nums whitespace-nowrap">${r.i100 ? fmtI(r.i100) + ' A' : '—'}</td>
+            <td class="py-2.5 px-2.5 font-medium text-slate-700 text-right tabular-nums whitespace-nowrap">${r.peakCap ? fmtI(r.peakCap) + ' A' : '—'}</td>
+            <td class="py-2.5 px-2.5 font-bold text-slate-900 text-right tabular-nums whitespace-nowrap">${r.i100 ? fmt1(r.maxDutyPct) + '%' : '—'}</td>
+            <td class="py-2.5 px-2.5 text-slate-700 text-right tabular-nums whitespace-nowrap">${mode === 'i_only' ? 'DC / N/A' : fmtTimeAuto(r.minPeriodMs)}</td>
+            <td class="py-2.5 px-2.5 font-semibold text-right tabular-nums whitespace-nowrap ${isGood ? 'text-emerald-700' : 'text-slate-700'}">${mode === 'i_only' ? '—' : fmtTimeAuto(r.minOffMs)}</td>
+            <td class="py-2.5 px-3 text-center whitespace-nowrap">
+              <span class="inline-block px-2 py-0.5 rounded-full text-[10px] font-bold border ${r.badgeCls}">${r.status}</span>
+            </td>
+          </tr>
+        `;
+      }).join('');
+
+      const activeRow = rows.find(r => r.p.part_number === selectedCalcPin) || rows[0];
+      if (activeRow) {
+        renderCalcChart(activeRow.p, { mode, iNom, iEff, actualDutyPct, row: activeRow });
+      }
+    }
+
+    // =========================================================================
+    // 7. IMPORT DATA (EXCEL / CSV) HELPERS
+    // =========================================================================
+    function populateImportPinSelect(selectedVal) {
+      const sel = document.getElementById('imp-target-pin');
+      if (!sel) return;
+      const current = selectedVal || sel.value || '__NEW__';
+      sel.innerHTML = `<option value="__NEW__">+ Create New Pin (from filename)</option>` +
+        state.pins.map(p => {
+          const k = pinKey(p.part_number, p.rev);
+          return `<option value="${k}">${p.part_number} (Rev ${p.rev || '0'}) — ${p.name}</option>`;
+        }).join('');
+      sel.value = (current === '__NEW__' || state.pins.some(p => pinKey(p.part_number, p.rev) === current)) ? current : '__NEW__';
+      onImportTargetPinChange();
+    }
+
+    function onImportTargetPinChange() {
+      const sel = document.getElementById('imp-target-pin');
+      const box = document.getElementById('imp-new-pin-box');
+      if (!sel || !box) return;
+      box.classList.toggle('hidden', sel.value !== '__NEW__');
+    }
+
+    function detectTempUnit(parsedRows) {
+      const temps = parsedRows.map(r => r.raw_temp).filter(t => t != null && !isNaN(t));
+      if (temps.length === 0) return 'C';
+      const avg = temps.reduce((s, v) => s + v, 0) / temps.length;
+      return avg > 200 ? 'K' : 'C';
+    }
+
+    function applyImportTempUnit() {
+      const unit = document.getElementById('imp-temp-unit').value;
+      state.pendingImport.forEach(r => {
+        if (r.raw_temp == null || isNaN(r.raw_temp)) {
+          r.measured_temp_c = null;
+        } else {
+          r.measured_temp_c = unit === 'K' ? r1(r.raw_temp - 273.15) : r1(r.raw_temp);
+        }
+      });
+      renderImportPreview();
+    }
+
+    function renderImportPreview() {
+      state.pendingImport.sort((a, b) => {
+        const aBlank = a.duty_pct === '' || a.duty_pct == null || isNaN(parseFloat(a.duty_pct));
+        const bBlank = b.duty_pct === '' || b.duty_pct == null || isNaN(parseFloat(b.duty_pct));
+        if (aBlank && !bBlank) return -1;
+        if (!aBlank && bBlank) return 1;
+        if (aBlank && bBlank) return 0;
+        return parseFloat(a.duty_pct) - parseFloat(b.duty_pct);
+      });
+
+      const validTemps = state.pendingImport
+        .map(r => r.measured_temp_c)
+        .filter(t => t != null && !isNaN(t))
+        .sort((a, b) => a - b);
+      const medTemp = validTemps.length > 0 ? validTemps[Math.floor(validTemps.length / 2)] : null;
+
+      const kVals = state.pendingImport
+        .filter(r => r.duty_pct > 0 && r.current_a > 0)
+        .map(r => r.current_a * Math.sqrt(r.duty_pct / 100))
+        .sort((a, b) => a - b);
+      const medK = kVals.length >= 2 ? kVals[Math.floor(kVals.length / 2)] : null;
+
+      const editedTag = `<div class="mt-0.5"><span class="px-1 py-0.5 rounded text-[8px] font-bold bg-amber-200 text-amber-900 tracking-wide">EDITED</span></div>`;
+
+      document.getElementById('imp-preview-body').innerHTML = state.pendingImport.map((r, idx) => {
+        let currWarn = '';
+        if (medK != null && r.duty_pct > 0 && r.current_a > 0) {
+          const expectedI = medK / Math.sqrt(r.duty_pct / 100);
+          if (Math.abs(r.current_a - expectedI) / expectedI > 0.20) {
+            currWarn = `Expected ~${fmtI(expectedI)} A based on 1/√D trend`;
+          }
+        }
+        if (!currWarn && idx > 0) {
+          const prev = state.pendingImport[idx - 1];
+          if (prev && prev.duty_pct > 0 && prev.current_a > 0 && r.duty_pct > prev.duty_pct && r.current_a > prev.current_a * 1.05) {
+            currWarn = `Increased vs ${fmt1(prev.duty_pct)}% (${fmtI(prev.current_a)} A)`;
+          }
+        }
+
+        let tempWarn = '';
+        if (medTemp != null && r.measured_temp_c != null && !isNaN(r.measured_temp_c)) {
+          if (Math.abs(r.measured_temp_c - medTemp) > 2.0) {
+            tempWarn = `Differs from median (${fmt1(medTemp)} °C)`;
+          }
+        }
+
+        const currCls = currWarn
+          ? 'w-24 px-2 py-1 text-xs text-center rounded border-2 border-amber-400 bg-amber-50 font-bold text-amber-900 tabular-nums outline-none focus:ring-2 focus:ring-amber-400'
+          : 'w-24 px-2 py-1 text-xs text-center rounded border border-slate-200 bg-white font-semibold text-slate-900 tabular-nums outline-none focus:ring-2 focus:ring-brand-500';
+        const tempCls = tempWarn
+          ? 'w-24 px-2 py-1 text-xs text-center rounded border-2 border-rose-400 bg-rose-50 font-bold text-rose-900 tabular-nums outline-none focus:ring-2 focus:ring-rose-400'
+          : 'w-24 px-2 py-1 text-xs text-center rounded border border-slate-200 bg-white text-slate-700 tabular-nums outline-none focus:ring-2 focus:ring-brand-500';
+        const rowBg = r.isEdited ? 'bg-amber-50/70 ring-1 ring-inset ring-amber-300' : (r.isNew ? 'bg-indigo-50/50' : '');
+        const ef = r.editedFields || {};
+
+        return `
+          <tr class="${rowBg} hover:bg-slate-50/80 transition">
+            <td class="py-2 px-3 text-center align-middle">
+              <div class="inline-flex flex-col items-center">
+                <div class="flex items-center justify-center gap-1.5">
+                  <input type="number" step="0.1" min="0.1" max="100" value="${(r.duty_pct === '' || r.duty_pct == null) ? '' : fmt1(r.duty_pct)}" placeholder="%" onchange="editImportRow(${idx}, 'duty_pct', this.value)" class="w-20 px-2 py-1 text-xs text-center rounded border border-slate-200 bg-white font-semibold text-slate-900 tabular-nums outline-none focus:ring-2 focus:ring-brand-500">
+                  ${r.isNew ? `<span class="px-1.5 py-0.5 rounded text-[9px] font-bold bg-indigo-100 text-indigo-700 border border-indigo-200">NEW</span>` : ''}
+                </div>
+                ${ef.duty_pct ? editedTag : ''}
+              </div>
+            </td>
+            <td class="py-2 px-3 text-center align-middle">
+              <div class="inline-flex flex-col items-center">
+                <input type="number" step="0.01" min="0.01" value="${(r.current_a === '' || r.current_a == null) ? '' : fmtI(r.current_a)}" placeholder="Auto" onchange="editImportRow(${idx}, 'current_a', this.value)" class="${currCls}" title="${currWarn}">
+                ${ef.current_a ? editedTag : ''}
+                ${currWarn ? `<div class="text-[10px] text-amber-700 mt-0.5 leading-tight max-w-[140px]">⚠ ${currWarn}</div>` : ''}
+              </div>
+            </td>
+            <td class="py-2 px-3 text-center align-middle">
+              <div class="inline-flex flex-col items-center">
+                <input type="number" step="0.1" value="${r.measured_temp_c != null ? fmt1(r.measured_temp_c) : ''}" placeholder="—" onchange="editImportRow(${idx}, 'measured_temp_c', this.value)" class="${tempCls}" title="${tempWarn}">
+                ${ef.measured_temp_c ? editedTag : ''}
+                ${tempWarn ? `<div class="text-[10px] text-rose-700 mt-0.5 leading-tight max-w-[140px]">⚠ ${tempWarn}</div>` : ''}
+              </div>
+            </td>
+            <td class="py-2 px-3 text-center align-middle whitespace-nowrap">
+              <div class="inline-flex items-center justify-center gap-1">
+                <button type="button" onclick="calcImportRow(${idx})" title="Calculate from 1/√D trend" aria-label="Calculate" class="inline-flex items-center justify-center p-1.5 rounded-lg text-indigo-600 hover:text-indigo-800 hover:bg-indigo-50 transition">${ICON_CALC}</button>
+                <button type="button" onclick="deleteImportRow(${idx})" title="Delete row" aria-label="Delete" class="inline-flex items-center justify-center p-1.5 rounded-lg text-rose-500 hover:text-rose-700 hover:bg-rose-50 transition">${ICON_TRASH}</button>
+              </div>
+            </td>
+          </tr>
+        `;
+      }).join('');
+    }
+
+    function editImportRow(idx, field, value) {
+      const r = state.pendingImport[idx];
+      if (!r) return;
+      if (!r.editedFields) r.editedFields = {};
+      if (field === 'measured_temp_c' && value === '') {
+        r.raw_temp = null;
+        r.measured_temp_c = null;
+      } else if (field === 'duty_pct' && value === '') {
+        r.duty_pct = '';
+      } else if (field === 'current_a' && value === '') {
+        r.current_a = '';
+      } else {
+        const num = parseFloat(value);
+        if (isNaN(num)) return;
+        if (field === 'duty_pct') {
+          r.duty_pct = r1(Math.min(100, Math.max(0.1, num)));
+          if (r.current_a === '' || r.current_a == null || isNaN(parseFloat(r.current_a)) || parseFloat(r.current_a) <= 0) {
+            const kVals = state.pendingImport
+              .filter(row => row !== r && row.duty_pct > 0 && row.current_a > 0)
+              .map(row => row.current_a * Math.sqrt(row.duty_pct / 100))
+              .sort((a, b) => a - b);
+            if (kVals.length > 0) {
+              const medK = kVals[Math.floor(kVals.length / 2)];
+              r.current_a = rI(medK / Math.sqrt(r.duty_pct / 100));
+              r.editedFields.current_a = true;
+            }
+          }
+        } else if (field === 'current_a') r.current_a = rI(num);
+        else if (field === 'measured_temp_c') {
+          const unit = document.getElementById('imp-temp-unit').value;
+          r.measured_temp_c = r1(num);
+          r.raw_temp = unit === 'K' ? r1(num + 273.15) : r1(num);
+        }
+      }
+      r.isEdited = true;
+      r.editedFields[field] = true;
+      renderImportPreview();
+    }
+
+    function deleteImportRow(idx) {
+      state.pendingImport.splice(idx, 1);
+      renderImportPreview();
+    }
+
+    function resetImportPreview() {
+      if (!state.pendingImportOriginal || state.pendingImportOriginal.length === 0) return;
+      state.pendingImport = JSON.parse(JSON.stringify(state.pendingImportOriginal));
+      applyImportTempUnit();
+      showToast('Preview table reset to original imported file.', 'info');
+    }
+
+    function calcImportRow(idx) {
+      const r = state.pendingImport[idx];
+      if (!r) return;
+      if (!r.editedFields) r.editedFields = {};
+      const duty = parseFloat(r.duty_pct);
+      if (isNaN(duty) || duty <= 0) {
+        showToast('Enter a valid Duty Cycle (%) before clicking Calc.', 'warn');
+        return;
+      }
+      const others = state.pendingImport.filter(row => row !== r && row.duty_pct > 0 && row.current_a > 0);
+      const kVals = others.map(row => row.current_a * Math.sqrt(row.duty_pct / 100)).sort((a, b) => a - b);
+      if (kVals.length === 0) {
+        showToast('Need at least one other valid row to calculate.', 'warn');
+        return;
+      }
+      const medK = kVals[Math.floor(kVals.length / 2)];
+      r.current_a = rI(medK / Math.sqrt(duty / 100));
+      r.editedFields.current_a = true;
+
+      if (r.measured_temp_c == null || isNaN(r.measured_temp_c)) {
+        const temps = others.map(row => row.measured_temp_c).filter(t => t != null && !isNaN(t)).sort((a, b) => a - b);
+        if (temps.length > 0) {
+          const medT = temps[Math.floor(temps.length / 2)];
+          const unit = document.getElementById('imp-temp-unit').value;
+          r.measured_temp_c = r1(medT);
+          r.raw_temp = unit === 'K' ? r1(medT + 273.15) : r1(medT);
+          r.editedFields.measured_temp_c = true;
+        }
+      }
+      r.isEdited = true;
+      renderImportPreview();
+      showToast(`Calculated ${fmt1(duty)}% → ${fmtI(r.current_a)} A.`, 'success');
+    }
+
+    function addBlankImportRow() {
+      const validTemps = state.pendingImport
+        .map(r => r.measured_temp_c)
+        .filter(t => t != null && !isNaN(t))
+        .sort((a, b) => a - b);
+      const defaultTemp = validTemps.length > 0 ? validTemps[Math.floor(validTemps.length / 2)] : null;
+      const unit = document.getElementById('imp-temp-unit').value;
+      state.pendingImport.unshift({
+        duty_pct: '',
+        current_a: '',
+        raw_temp: defaultTemp != null ? (unit === 'K' ? r1(defaultTemp + 273.15) : defaultTemp) : null,
+        measured_temp_c: defaultTemp,
+        isNew: true,
+        isEdited: false,
+        editedFields: {}
+      });
+      renderImportPreview();
+    }
+
+    function fillMissingImportTemps() {
+      const targetVal = document.getElementById('imp-target-pin').value;
+      let amb = 25;
+      let dt = 20;
+      if (targetVal === '__NEW__') {
+        amb = parseFloat(document.getElementById('imp-new-amb').value);
+        dt = parseFloat(document.getElementById('imp-new-dt').value);
+      } else {
+        const p = getPin(targetVal);
+        if (p) {
+          amb = parseFloat(p.ambient_c);
+          dt = parseFloat(p.delta_t_target_c);
+        }
+      }
+      if (isNaN(amb)) amb = 25;
+      if (isNaN(dt)) dt = 20;
+      const fillTemp = r1(amb + dt);
+      const unit = document.getElementById('imp-temp-unit').value;
+      let count = 0;
+
+      state.pendingImport.forEach(r => {
+        const isBlank = r.measured_temp_c == null || isNaN(r.measured_temp_c);
+        const wasPrefilled = !!(r.editedFields && r.editedFields.measured_temp_c);
+        if (isBlank || wasPrefilled) {
+          r.measured_temp_c = fillTemp;
+          r.raw_temp = unit === 'K' ? r1(fillTemp + 273.15) : fillTemp;
+          r.isEdited = true;
+          if (!r.editedFields) r.editedFields = {};
+          r.editedFields.measured_temp_c = true;
+          count++;
+        }
+      });
+
+      if (count === 0) {
+        showToast('No blank or prefilled temperature values to update.', 'info');
+        return;
+      }
+      renderImportPreview();
+      showToast(`Updated ${count} temperature(s) to ${fmt1(fillTemp)} °C (${fmt1(amb)} + ${fmt1(dt)}).`, 'success');
+    }
+
+    function populateImportFamilySelect(selectedFamily) {
+      const sel = document.getElementById('imp-new-family-select');
+      const newInp = document.getElementById('imp-new-name');
+      if (!sel || !newInp) return;
+      const families = [...new Set(state.pins.map(p => (p.name || '').trim()).filter(Boolean))].sort();
+      sel.innerHTML = families.map(f => `<option value="${f}">${f}</option>`).join('') +
+        `<option value="__ADD_NEW__">+ Add New Family...</option>`;
+      if (selectedFamily && families.includes(selectedFamily)) {
+        sel.value = selectedFamily;
+        newInp.classList.add('hidden');
+        newInp.value = '';
+      } else {
+        sel.value = '__ADD_NEW__';
+        newInp.classList.remove('hidden');
+        newInp.value = selectedFamily || '';
+      }
+    }
+
+    function onImpFamilySelectChange() {
+      const sel = document.getElementById('imp-new-family-select');
+      const newInp = document.getElementById('imp-new-name');
+      if (!sel || !newInp) return;
+      const isNew = sel.value === '__ADD_NEW__';
+      newInp.classList.toggle('hidden', !isNew);
+      if (isNew) newInp.focus();
+    }
+
+    function onImpMaterialSelectChange() {
+      const sel = document.getElementById('imp-new-mat-select');
+      const newInp = document.getElementById('imp-new-mat');
+      if (!sel || !newInp) return;
+      const isNew = sel.value === '__ADD_NEW__';
+      newInp.classList.toggle('hidden', !isNew);
+      if (isNew) newInp.focus();
+    }
+
+    function setImpMaterialValue(val) {
+      const sel = document.getElementById('imp-new-mat-select');
+      const newInp = document.getElementById('imp-new-mat');
+      if (!sel || !newInp) return;
+      const v = String(val || 'BeCu').trim();
+      if (v === 'BeCu' || v === 'BeNi') {
+        sel.value = v;
+        newInp.classList.add('hidden');
+        newInp.value = '';
+      } else {
+        sel.value = '__ADD_NEW__';
+        newInp.classList.remove('hidden');
+        newInp.value = v;
+      }
+    }
+
+    function extractPinMetadata(rows) {
+      const meta = {};
+      const cleanVal = v => String(v ?? '').replace(/^\s*:\s*/, '').trim();
+      for (const r of rows) {
+        if (!r || r.length < 2) continue;
+        for (let c = 0; c < r.length - 1; c++) {
+          const label = String(r[c] ?? '').toLowerCase().trim();
+          if (!label) continue;
+          let val = '';
+          for (let k = c + 1; k < Math.min(r.length, c + 4); k++) {
+            const candidate = cleanVal(r[k]);
+            if (candidate) { val = candidate; break; }
+          }
+          if (!val) continue;
+          const num = parseFloat(val.replace(/[^0-9.\-]/g, ''));
+          if (label === 'part number' && !meta.part_number) meta.part_number = val;
+          else if (label === 'name' && !meta.family) meta.family = val;
+          else if (label === 'revision' && !meta.rev) meta.rev = val;
+          else if (label === 'material' && !meta.material) meta.material = val;
+          else if (label.includes('ambient') && !isNaN(num) && meta.ambient_c == null) meta.ambient_c = r1(num);
+          else if (label.includes('temperature rise') && !isNaN(num) && meta.delta_t == null) meta.delta_t = r1(num);
+          else if (label.includes('duty cycle') && label.includes('100') && !isNaN(num) && meta.period_ms == null) meta.period_ms = r1(num);
+        }
+      }
+      return meta;
+    }
+
+    function handleFileSelect(event) {
+      const file = event.target.files[0];
+      if (!file) return;
+      document.getElementById('imp-filename').textContent = file.name;
+      state.pendingImportFileBase = file.name.replace(/\.[^/.]+$/, '').trim();
+      document.getElementById('imp-new-pn').value = state.pendingImportFileBase;
+      document.getElementById('imp-new-pin-name').value = '';
+      document.getElementById('imp-new-notes').value = `Imported from ${file.name}`;
+      populateImportFamilySelect('');
+
+      const reader = new FileReader();
+      reader.onload = function (e) {
+        try {
+          const data = new Uint8Array(e.target.result);
+          const workbook = XLSX.read(data, { type: 'array' });
+          const firstSheet = workbook.Sheets[workbook.SheetNames[0]];
+          const rows = XLSX.utils.sheet_to_json(firstSheet, { header: 1 });
+          const parsed = extractDutyCurrentRows(rows);
+          if (parsed.length === 0) {
+            showToast('No valid Duty / Current rows found in file.', 'warn');
+            return;
+          }
+          const meta = extractPinMetadata(rows);
+          if (meta.part_number) document.getElementById('imp-new-pn').value = meta.part_number;
+          if (meta.material) setImpMaterialValue(meta.material);
+          else setImpMaterialValue('BeCu');
+          if (meta.rev) document.getElementById('imp-new-rev').value = meta.rev;
+          if (meta.period_ms != null) document.getElementById('imp-new-period').value = fmt1(meta.period_ms);
+          if (meta.delta_t != null) document.getElementById('imp-new-dt').value = fmt1(meta.delta_t);
+
+          state.pendingImport = parsed;
+          state.pendingImportOriginal = JSON.parse(JSON.stringify(parsed));
+          const detectedUnit = detectTempUnit(parsed);
+          document.getElementById('imp-temp-unit').value = detectedUnit;
+          applyImportTempUnit();
+
+          const validTemps = state.pendingImport
+            .map(r => r.measured_temp_c)
+            .filter(t => t != null && !isNaN(t))
+            .sort((a, b) => a - b);
+          const dtVal = parseFloat(document.getElementById('imp-new-dt').value) || 20;
+          if (validTemps.length > 0) {
+            const medTemp = validTemps[Math.floor(validTemps.length / 2)];
+            document.getElementById('imp-new-amb').value = fmt1(medTemp - dtVal);
+          } else if (meta.ambient_c != null) {
+            document.getElementById('imp-new-amb').value = fmt1(meta.ambient_c);
+          }
+
+          const targetPnCandidate = meta.part_number || state.pendingImportFileBase;
+          const matchExisting = state.pins.find(p => p.part_number.toLowerCase() === targetPnCandidate.toLowerCase());
+          populateImportPinSelect(matchExisting ? pinKey(matchExisting.part_number, matchExisting.rev) : '__NEW__');
+
+          document.getElementById('import-preview').classList.remove('hidden');
+          showToast(`Parsed ${parsed.length} rows (Temp detected as ${detectedUnit === 'K' ? 'Kelvin → °C' : '°C'}).`, 'success');
+        } catch (err) {
+          console.error(err);
+          showToast('Error reading file: ' + err.message, 'error');
+        }
+      };
+      reader.readAsArrayBuffer(file);
+    }
+
+    function extractDutyCurrentRows(rows) {
+      const out = [];
+      for (const r of rows) {
+        if (!r || r.length < 2) continue;
+        const b = parseFloat(r[1]), d = parseFloat(r[3]), f = parseFloat(r[5]);
+        if (!isNaN(b) && b > 0 && b <= 100 && !isNaN(d) && d > 0 && r.length >= 4 && typeof r[1] === 'number') {
+          const rawT = !isNaN(f) ? f : null;
+          out.push({ duty_pct: r1(b), current_a: rI(d), raw_temp: rawT, measured_temp_c: rawT != null ? r1(rawT) : null });
+          continue;
+        }
+        const a0 = parseFloat(r[0]), b0 = parseFloat(r[1]), c0 = parseFloat(r[2]);
+        if (!isNaN(a0) && a0 > 0 && a0 <= 100 && !isNaN(b0) && b0 > 0) {
+          const rawT = !isNaN(c0) ? c0 : null;
+          out.push({ duty_pct: r1(a0), current_a: rI(b0), raw_temp: rawT, measured_temp_c: rawT != null ? r1(rawT) : null });
+        }
+      }
+      return out;
+    }
+
+    async function initiateCommitImport() {
+      if (state.pendingImport.length === 0) {
+        showToast('No rows to import.', 'warn');
+        return;
+      }
+      const targetVal = document.getElementById('imp-target-pin').value;
+
+      if (targetVal === '__NEW__') {
+        const pn = document.getElementById('imp-new-pn').value.trim();
+        const pinName = document.getElementById('imp-new-pin-name').value.trim() || pn;
+        const famSel = document.getElementById('imp-new-family-select').value;
+        const familyName = famSel === '__ADD_NEW__'
+          ? (document.getElementById('imp-new-name').value.trim() || pn)
+          : famSel;
+        const matSel = document.getElementById('imp-new-mat-select').value;
+        const material = matSel === '__ADD_NEW__'
+          ? (document.getElementById('imp-new-mat').value.trim() || 'BeCu')
+          : matSel;
+        const rev = document.getElementById('imp-new-rev').value.trim() || '0';
+        const period = r1(parseFloat(document.getElementById('imp-new-period').value) || 100);
+        const amb = r1(parseFloat(document.getElementById('imp-new-amb').value) || 25);
+        const dt = r1(parseFloat(document.getElementById('imp-new-dt').value) || 20);
+        const notes = document.getElementById('imp-new-notes').value.trim() || `Imported from ${document.getElementById('imp-filename').textContent}`;
+        const row1 = state.pendingImport.find(r => Math.abs(Number(r.duty_pct) - 1) < 0.05);
+        const peakCap = row1 && row1.current_a > 0 ? rI(row1.current_a) : 45.0;
+
+        if (!pn) {
+          showToast('Please enter a Part Number for the new pin.', 'warn');
+          return;
+        }
+        const newKey = pinKey(pn, rev);
+        if (getPin(newKey)) {
+          showToast(`${pn} (Rev ${rev}) already exists — change Revision to log a new version, or select it from Target Pin to overwrite.`, 'warn');
+          return;
+        }
+        const newPin = {
+          part_number: pn,
+          pin_name: pinName,
+          name: familyName,
+          rev,
+          material,
+          thickness_mm: 0.2,
+          x_mm: 0,
+          y_mm: 0,
+          kelvin_mode: 'force_sense',
+          ref_period_ms: period,
+          ambient_c: amb,
+          delta_t_target_c: dt,
+          peak_cap_a: peakCap,
+          notes
+        };
+        state.pins.push(newPin);
+        await syncPinToDb(newPin);
+        await finalizeImportRows(newKey, state.pendingImport);
+        return;
+      }
+
+      const targetPin = getPin(targetVal);
+      if (!targetPin) {
+        showToast('Target pin not found.', 'error');
+        return;
+      }
+      const existingPts = getPinPoints(targetVal);
+      state.overwriteSelections = state.pendingImport.map(row => {
+        const old = existingPts.find(x => r1(x.duty_pct) === r1(row.duty_pct)) || null;
+        return { row, old, selected: true };
+      });
+      document.getElementById('ow-target-pn').textContent = `${targetPin.part_number} (Rev ${targetPin.rev || '0'})`;
+      renderOverwriteModal();
+      openModal('modal-overwrite');
+    }
+
+    function renderOverwriteModal() {
+      const tbody = document.getElementById('ow-tbody');
+      tbody.innerHTML = state.overwriteSelections.map((item, i) => {
+        const isConflict = !!item.old;
+        const oldStr = isConflict
+          ? `${fmtI(item.old.current_a)} A / ${item.old.measured_temp_c != null ? fmt1(item.old.measured_temp_c) + '°C' : '—'}`
+          : '<span class="text-slate-400">None</span>';
+        const newStr = `${fmtI(item.row.current_a)} A / ${item.row.measured_temp_c != null ? fmt1(item.row.measured_temp_c) + '°C' : '—'}`;
+        const status = isConflict
+          ? `<span class="px-2 py-0.5 rounded-full text-[10px] font-semibold bg-amber-50 text-amber-800 border border-amber-200">OVERWRITE</span>`
+          : `<span class="px-2 py-0.5 rounded-full text-[10px] font-semibold bg-emerald-50 text-emerald-700 border border-emerald-200">NEW</span>`;
+        return `
+          <tr class="${isConflict ? 'bg-amber-50/30' : ''} hover:bg-slate-50">
+            <td class="py-2 px-3 text-center">
+              <input type="checkbox" ${item.selected ? 'checked' : ''} onchange="state.overwriteSelections[${i}].selected = this.checked; updateOverwriteCount();" class="w-4 h-4 rounded accent-brand-600 cursor-pointer">
+            </td>
+            <td class="py-2 px-3 font-bold text-slate-900">${fmt1(item.row.duty_pct)}%</td>
+            <td class="py-2 px-3 text-slate-600">${oldStr}</td>
+            <td class="py-2 px-3 font-bold text-brand-700">${newStr}</td>
+            <td class="py-2 px-3">${status}</td>
+          </tr>
+        `;
+      }).join('');
+      updateOverwriteCount();
+    }
+
+    function updateOverwriteCount() {
+      const count = state.overwriteSelections.filter(x => x.selected).length;
+      document.getElementById('ow-count').textContent = `${count} / ${state.overwriteSelections.length} selected`;
+    }
+
+    function toggleAllOverwrite(checked) {
+      state.overwriteSelections.forEach(x => x.selected = checked);
+      renderOverwriteModal();
+    }
+
+    function toggleConflictsOnly() {
+      state.overwriteSelections.forEach(x => x.selected = !x.old);
+      renderOverwriteModal();
+    }
+
+    async function applyOverwriteImport() {
+      const targetKey = document.getElementById('imp-target-pin').value;
+      const selectedRows = state.overwriteSelections.filter(x => x.selected).map(x => x.row);
+      if (selectedRows.length === 0) {
+        showToast('No rows selected to import.', 'warn');
+        return;
+      }
+      closeModal('modal-overwrite');
+      await finalizeImportRows(targetKey, selectedRows);
+    }
+
+    async function finalizeImportRows(targetKey, rowsToImport) {
+      const p = getPin(targetKey);
+      if (!p) return;
+      const targetPn = p.part_number;
+      const targetRev = String(p.rev ?? '0').trim();
+      const toSync = [];
+      rowsToImport.forEach(r => {
+        const duty = r1(r.duty_pct);
+        const onMs = r1((duty / 100) * p.ref_period_ms);
+        const offMs = r1(p.ref_period_ms - onMs);
+        const rec = {
+          pin_part_number: targetPn,
+          pin_rev: targetRev,
+          duty_pct: duty,
+          on_ms: onMs,
+          off_ms: offMs,
+          current_a: rI(r.current_a),
+          measured_temp_c: r.measured_temp_c != null ? r1(r.measured_temp_c) : null,
+          source_type: 'IMPORTED'
+        };
+        const idx = state.points.findIndex(x => x.pin_part_number === targetPn && String(x.pin_rev ?? targetRev) === targetRev && r1(x.duty_pct) === duty);
+        if (idx >= 0) state.points[idx] = rec;
+        else state.points.push(rec);
+        toSync.push(rec);
+      });
+      await syncPointsToDb(toSync);
+      state.selectedPin = pinKey(targetPn, targetRev);
+      state.pendingImport = [];
+      state.pendingImportOriginal = [];
+      document.getElementById('import-preview').classList.add('hidden');
+      document.getElementById('file-input').value = '';
+      switchTab('library');
+      renderAll();
+      showToast(`Imported ${toSync.length} records into ${targetPn} (Rev ${targetRev}).`, 'success');
+    }
+
+    // =========================================================================
+    // 8. FULL JSON BACKUP & RESTORE (For GitHub / Supabase Safety)
+    // =========================================================================
+    function exportFullBackupJson() {
+      const payload = {
+        app: 'CCC Pin Library & Calculator',
+        version: '1.0',
+        exported_at: new Date().toISOString(),
+        pins: state.pins,
+        points: state.points
+      };
+      const blob = new Blob([JSON.stringify(payload, null, 2)], { type: 'application/json' });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      const stamp = new Date().toISOString().slice(0, 10);
+      a.href = url;
+      a.download = `ccc_backup_${stamp}.json`;
+      a.click();
+      URL.revokeObjectURL(url);
+      showToast(`Exported ${state.pins.length} pins and ${state.points.length} records.`, 'success');
+    }
+
+    async function importFullBackupJson(event) {
+      const file = event.target.files[0];
+      if (!file) return;
+      try {
+        const text = await file.text();
+        const data = JSON.parse(text);
+        if (!Array.isArray(data.pins) || !Array.isArray(data.points)) {
+          showToast('Invalid backup file format (missing pins or points arrays).', 'error');
+          event.target.value = '';
+          return;
+        }
+        state.pins = data.pins;
+        state.points = data.points;
+        state.selectedPin = state.pins.length > 0 ? pinKey(state.pins[0].part_number, state.pins[0].rev) : '';
+        pendingTableEdits = {};
+
+        if (state.connected) {
+          for (const pin of state.pins) {
+            await syncPinToDb(pin);
+          }
+          await syncPointsToDb(state.points);
+        }
+
+        event.target.value = '';
+        closeModal('modal-backup');
+        renderAll();
+        showToast(`Restored ${state.pins.length} pins and ${state.points.length} records${state.connected ? ' (synced to Supabase)' : ''}.`, 'success');
+      } catch (err) {
+        console.error(err);
+        showToast('Failed to restore backup: ' + (err.message || 'Invalid JSON'), 'error');
+        event.target.value = '';
+      }
+    }
+
+    // Boot
+    window.onload = async () => {
+      renderAll();
+      runActualCaseCalc();
+
+      // Prefill inputs & auto-connect if SUPABASE_CONFIG is filled
+      if (SUPABASE_CONFIG.url && SUPABASE_CONFIG.anonKey) {
+        const urlInput = document.getElementById('sb-url');
+        const keyInput = document.getElementById('sb-key');
+        if (urlInput) urlInput.value = SUPABASE_CONFIG.url;
+        if (keyInput) keyInput.value = SUPABASE_CONFIG.anonKey;
+        await connectSupabase(true);
+      }
+    };
+  </script>
+</body>
+</html>
